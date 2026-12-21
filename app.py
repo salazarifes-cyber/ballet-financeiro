@@ -744,7 +744,7 @@ def renderizar_pizza_matplotlib(
     ax.set_title(titulo, fontsize=11, fontweight="bold", pad=10)
     ax.legend(
         wedges,
-        [f"{l} ({formatar_moeda(v)})" for l, v in zip(lbls, vals)],
+        [f"{l[:36]} ({formatar_moeda(v)})" for l, v in zip(lbls, vals)],
         loc="center left",
         bbox_to_anchor=(1.02, 0.5),
         frameon=False,
@@ -899,6 +899,11 @@ def renderizar_painel_resumo(
     else:
         df_base["categoria_resolvida"] = "Outro"
 
+    desc_raw = df_base.get("descricao", pd.Series("", index=df_base.index)).fillna("").astype(str).str.strip()
+    desc_limpa = desc_raw.where(~desc_raw.str.lower().isin(VALORES_INVALIDOS_ALUNA), "")
+    df_base["_desc_limpa"] = desc_limpa
+    df_base["_referencia_saida"] = desc_limpa.where(desc_limpa != "", df_base["categoria_resolvida"])
+
     df_base["_dt"] = parse_datas_seguro(df_base.get("data", pd.Series("", index=df_base.index)))
     df_base["_val"] = pd.to_numeric(df_base.get("valor"), errors="coerce").fillna(0.0)
     df_base["_tipo"] = (
@@ -915,16 +920,7 @@ def renderizar_painel_resumo(
         .str.upper()
         .str.strip()
     )
-    df_base["_forma"] = (
-        df_base.get("forma_pagamento", pd.Series("OUTROS", index=df_base.index))
-        .fillna("OUTROS")
-        .astype(str)
-        .str.upper()
-        .str.strip()
-        .replace("", "OUTROS")
-    )
 
-    # Linha 1: Período, Origem e Tipo
     c_modo, c_det1, c_det2, c_orig, c_tipo = st.columns([1.2, 1.1, 1.1, 1.0, 1.0])
     with c_modo:
         modo_periodo = st.selectbox(
@@ -1009,12 +1005,11 @@ def renderizar_painel_resumo(
     with c_tipo:
         tipo_res = st.selectbox("Tipo", ["Todos", "ENTRADA", "SAIDA"], key="resumo_tipo")
 
-    # Linha 2: Escolha de filtrar por Aluna / Categoria com sugestão ao digitar
     f_modo, f_alvo, f_texto = st.columns([1.0, 1.8, 1.4])
     with f_modo:
         foco_filtro = st.selectbox(
             "Filtrar por",
-            ["Todos", "Aluna", "Categoria"],
+            ["Todos", "Aluna", "Categoria", "Descrição"],
             key="resumo_foco_filtro",
         )
 
@@ -1026,10 +1021,12 @@ def renderizar_painel_resumo(
         set(mapa_id_cat.values())
         | set(df_base["categoria_resolvida"].dropna().astype(str).str.strip().unique())
     )
+    lista_desc_base = sorted(set(df_base["_desc_limpa"].unique()) - {""})
 
     with f_alvo:
         aluna_sel = None
         cat_sel = None
+        desc_sel = None
         if foco_filtro == "Aluna":
             aluna_sel = select_pesquisavel_opcional(
                 "Escolha ou digite o nome da aluna",
@@ -1044,8 +1041,15 @@ def renderizar_painel_resumo(
                 key_select="resumo_cat_select",
                 placeholder="Comece a digitar a categoria...",
             )
+        elif foco_filtro == "Descrição":
+            desc_sel = select_pesquisavel_opcional(
+                "Escolha ou digite a descrição",
+                lista_desc_base,
+                key_select="resumo_desc_select",
+                placeholder="Comece a digitar a descrição...",
+            )
         else:
-            st.caption("Mostrando alunas e categorias juntas")
+            st.caption("Mostrando alunas, categorias e descrições juntas")
 
     with f_texto:
         busca_res = (
@@ -1074,6 +1078,8 @@ def renderizar_painel_resumo(
         ].copy()
     elif foco_filtro == "Categoria" and cat_sel:
         df_filtrado = df_filtrado[df_filtrado["categoria_resolvida"] == cat_sel].copy()
+    elif foco_filtro == "Descrição" and desc_sel:
+        df_filtrado = df_filtrado[df_filtrado["_desc_limpa"] == desc_sel].copy()
 
     if busca_res:
         alvo = (
@@ -1081,7 +1087,7 @@ def renderizar_painel_resumo(
             + " "
             + df_filtrado["categoria_resolvida"].astype(str)
             + " "
-            + df_filtrado.get("descricao", pd.Series("", index=df_filtrado.index)).fillna("").astype(str)
+            + df_filtrado["_desc_limpa"]
         ).str.lower()
         df_filtrado = df_filtrado[alvo.str.contains(busca_res, regex=False)].copy()
 
@@ -1106,6 +1112,8 @@ def renderizar_painel_resumo(
         extra_foco = f" | Aluna: **{aluna_sel}**"
     elif foco_filtro == "Categoria" and cat_sel:
         extra_foco = f" | Categoria: **{cat_sel}**"
+    elif foco_filtro == "Descrição" and desc_sel:
+        extra_foco = f" | Descrição: **{desc_sel}**"
     if tipo_res != "Todos":
         extra_foco += f" | Tipo: **{tipo_res}**"
 
@@ -1163,26 +1171,32 @@ def renderizar_painel_resumo(
         )
 
     with g2:
-        df_e_pizza = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
-        grp_e = df_e_pizza.groupby("categoria_resolvida")["_val"].sum()
-        renderizar_pizza_matplotlib(
-            labels=list(grp_e.index),
-            valores=list(grp_e.values),
-            titulo="Entradas por categoria",
-            cores=["#16a34a", "#0ea5e9", "#f59e0b", "#8b5cf6", "#ec4899", "#14b8a6", "#64748b"],
-            donut=False,
-        )
+        if tipo_res == "SAIDA":
+            st.info("Filtro em SAIDA: entradas não incluídas neste recorte.")
+        else:
+            df_e_pizza = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
+            grp_e = df_e_pizza.groupby("categoria_resolvida")["_val"].sum()
+            renderizar_pizza_matplotlib(
+                labels=list(grp_e.index),
+                valores=list(grp_e.values),
+                titulo="Entradas por categoria",
+                cores=["#16a34a", "#0ea5e9", "#f59e0b", "#8b5cf6", "#ec4899", "#14b8a6", "#64748b"],
+                donut=False,
+            )
 
     with g3:
         df_s_pizza = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
-        grp_s = df_s_pizza.groupby("categoria_resolvida")["_val"].sum()
-        renderizar_pizza_matplotlib(
-            labels=list(grp_s.index),
-            valores=list(grp_s.values),
-            titulo="Saídas por categoria",
-            cores=["#dc2626", "#f97316", "#eab308", "#a855f7", "#06b6d4", "#6366f1", "#78716c"],
-            donut=False,
-        )
+        if df_s_pizza.empty:
+            st.info("Sem saídas no período.")
+        else:
+            grp_s = df_s_pizza.groupby("_referencia_saida")["_val"].sum()
+            renderizar_pizza_matplotlib(
+                labels=list(grp_s.index),
+                valores=list(grp_s.values),
+                titulo="Saídas por descrição / ref.",
+                cores=["#dc2626", "#f97316", "#eab308", "#a855f7", "#06b6d4", "#6366f1", "#78716c"],
+                donut=False,
+            )
 
     e_col, s_col = st.columns(2)
     with e_col:
@@ -1202,15 +1216,16 @@ def renderizar_painel_resumo(
             st.dataframe(res_e, use_container_width=True, hide_index=True)
 
     with s_col:
-        st.markdown("#### Resumo de Saídas por categoria")
+        st.markdown("#### Resumo de Saídas por descrição / categoria")
         df_s = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
         if df_s.empty:
             st.info("Sem saídas no período.")
         else:
             res_s = (
-                df_s.groupby("categoria_resolvida", as_index=False)
+                df_s.groupby("_referencia_saida", as_index=False)
                 .agg(qtd=("_val", "count"), total=("_val", "sum"))
                 .sort_values("total", ascending=False)
+                .rename(columns={"_referencia_saida": "descricao_ou_categoria"})
             )
             res_s["%_total"] = (res_s["total"] / saidas * 100).round(1) if saidas > 0 else 0.0
             res_s["total"] = res_s["total"].map(formatar_moeda)
