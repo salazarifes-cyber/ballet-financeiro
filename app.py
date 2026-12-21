@@ -85,17 +85,47 @@ def parse_valor_br(serie: pd.Series) -> pd.Series:
 
 def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
     nome = uploaded_file.name.lower()
-    if nome.endswith(".xlsx") or nome.endswith(".xls"):
-        return pd.read_excel(uploaded_file)
     raw = uploaded_file.getvalue()
+    erros: list[str] = []
+
+    if nome.endswith(".xlsx"):
+        for engine in ("openpyxl", "calamine"):
+            try:
+                return pd.read_excel(io.BytesIO(raw), engine=engine)
+            except Exception as exc:
+                erros.append(f"{engine}: {exc}")
+
+    if nome.endswith(".xls"):
+        for engine in ("xlrd", "calamine", "openpyxl"):
+            try:
+                return pd.read_excel(io.BytesIO(raw), engine=engine)
+            except Exception as exc:
+                erros.append(f"{engine}: {exc}")
+
+        for enc in ("utf-8-sig", "latin1"):
+            try:
+                texto = raw.decode(enc, errors="ignore")
+                if "<table" in texto.lower():
+                    tabelas = pd.read_html(io.StringIO(texto))
+                    if tabelas:
+                        return max(tabelas, key=lambda t: t.shape[0] * t.shape[1])
+            except Exception as exc:
+                erros.append(f"html-{enc}: {exc}")
+
     for sep in (";", ",", "\t"):
         try:
             df_try = pd.read_csv(io.BytesIO(raw), sep=sep, encoding="utf-8-sig")
             if df_try.shape[1] >= 2:
                 return df_try
-        except Exception:
-            continue
-    return pd.read_csv(io.BytesIO(raw), encoding="latin1")
+        except Exception as exc:
+            erros.append(f"csv-{sep}: {exc}")
+
+    try:
+        return pd.read_csv(io.BytesIO(raw), encoding="latin1")
+    except Exception as exc:
+        erros.append(f"csv-latin1: {exc}")
+
+    raise RuntimeError(" ; ".join(erros[-3:]) if erros else "Formato de ficheiro não suportado.")
 
 
 def select_com_busca_e_outros(
@@ -862,8 +892,9 @@ def main() -> None:
             ["Conciliação SisBank", "Lançamentos", "Alunas", "Categorias", "Histórico"]
         )
 
+        df_conc_final = pd.DataFrame()
         with tab1:
-            st.write("Envie o extrato do SisBank (.csv ou .xlsx) para cruzar com os lançamentos.")
+            st.write("Envie o extrato do SisBank (.csv, .xlsx ou .xls) para cruzar com os lançamentos.")
             arquivo_ext = st.file_uploader(
                 "Extrato SisBank", type=["csv", "xlsx", "xls"], key="upload_extrato_sisbank"
             )
@@ -886,7 +917,6 @@ def main() -> None:
                     )
                 )
 
-            df_conc_final = pd.DataFrame()
             if arquivo_ext is not None:
                 try:
                     df_ext = ler_extrato_upload(arquivo_ext)
