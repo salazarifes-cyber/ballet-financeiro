@@ -7,6 +7,7 @@ import re
 import time
 import urllib.parse
 from datetime import datetime, timezone
+
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -15,6 +16,7 @@ from supabase import Client, create_client
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
+VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -355,13 +357,33 @@ def tela_login() -> None:
 
 def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataFrame:
     try:
-        resp = sb.table(tabela).select("*").execute()
-        dados = resp.data or []
-        return pd.DataFrame(dados)
+        todas: list[dict] = []
+        passo = 1000
+        inicio = 0
+        while True:
+            resp = sb.table(tabela).select("*").range(inicio, inicio + passo - 1).execute()
+            dados = resp.data or []
+            todas.extend(dados)
+            if len(dados) < passo:
+                break
+            inicio += passo
+        return pd.DataFrame(todas)
     except Exception:
         if opcional:
             return pd.DataFrame()
         raise
+
+
+def normalizar_aluna_serie(serie: pd.Series, fallback: str = "Outro") -> pd.Series:
+    limpa = serie.where(serie.notna(), other=fallback).astype(str).str.strip()
+    return limpa.where(~limpa.isin(VALORES_INVALIDOS_ALUNA), other=fallback)
+
+
+def normalizar_texto_aluna(valor: object, fallback: str = "Outro") -> str:
+    if valor is None or (isinstance(valor, float) and np.isnan(valor)):
+        return fallback
+    txt = str(valor).strip()
+    return fallback if txt in VALORES_INVALIDOS_ALUNA else txt
 
 
 def formatar_moeda(valor: float) -> str:
@@ -372,6 +394,8 @@ def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
     if df.empty:
         return df
     out = df.copy()
+    if "aluna" in out.columns:
+        out["aluna"] = normalizar_aluna_serie(out["aluna"], fallback="Outro")
     for col in out.columns:
         col_low = col.lower()
         if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
@@ -496,16 +520,19 @@ def resolver_nome_aluna_row(row: dict, mapa_id_aluna: dict[int, str]) -> str:
     aluna_id = row.get("aluna_id")
     if pd.notna(aluna_id):
         try:
-            nome = mapa_id_aluna.get(int(aluna_id), "").strip()
+            nome = normalizar_texto_aluna(mapa_id_aluna.get(int(aluna_id), ""), fallback="")
             if nome:
                 return nome
         except (ValueError, TypeError):
             pass
-    outros = str(row.get("aluna_nome_outros", "") or "").strip()
+    outros = normalizar_texto_aluna(row.get("aluna_nome_outros", ""), fallback="")
     if outros:
         return outros
-    aluna_txt = str(row.get("aluna", "") or "").strip()
-    return aluna_txt if aluna_txt else "Sem aluna"
+    aluna_txt = normalizar_texto_aluna(row.get("aluna", ""), fallback="")
+    if aluna_txt:
+        return aluna_txt
+    resp_txt = normalizar_texto_aluna(row.get("responsavel_aluna", ""), fallback="")
+    return resp_txt if resp_txt else "Outro"
 
 
 def montar_titulo_lancamento(row: dict, mapa_id_aluna: dict[int, str]) -> str:
@@ -519,6 +546,8 @@ def montar_titulo_lancamento(row: dict, mapa_id_aluna: dict[int, str]) -> str:
     tipo_txt = str(row.get("tipo", "") or "").upper()
     val_num = float(pd.to_numeric(row.get("valor", 0), errors="coerce") or 0.0)
     desc_txt = str(row.get("descricao", "") or "").strip()
+    if desc_txt.lower() in VALORES_INVALIDOS_ALUNA:
+        desc_txt = ""
     base = f"#{lid} — {dt_txt} | {nome_aluna} | {tipo_txt} | {formatar_moeda(val_num)}"
     return f"{base} | {desc_txt}" if desc_txt else base
 
@@ -545,6 +574,19 @@ def registrar_auditoria(
         st.warning(f"Lançamento salvo, mas não foi possível gravar o histórico: {exc}")
 
 
+def obter_opcoes_mes_ano(serie_datas: pd.Series) -> list[str]:
+    dt = pd.to_datetime(serie_datas, errors="coerce")
+    chaves = sorted(
+        {d.strftime("%m/%Y") for d in dt.dropna()},
+        key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
+        reverse=True,
+    )
+    opcoes = ["Todos"] + chaves
+    if dt.isna().any():
+        opcoes.append("Sem data")
+    return opcoes
+
+
 def conciliar_extrato(
     df_sistema: pd.DataFrame,
     df_extrato_norm: pd.DataFrame,
@@ -558,6 +600,7 @@ def conciliar_extrato(
         s_dt = s_row["_dt"]
         s_val = float(s_row["_val_abs"])
         s_tipo = s_row["_tipo"]
+        s_aluna = normalizar_texto_aluna(s_row.get("_aluna_norm"), fallback="Outro")
 
         melhor_idx = None
         melhor_diff_dias = None
@@ -589,6 +632,7 @@ def conciliar_extrato(
                 {
                     "status": "CONCILIADO",
                     "id_sistema": s_row.get("id"),
+                    "aluna_sistema": s_aluna,
                     "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
                     "data_extrato": e_match["_dt"].strftime("%d/%m/%Y")
                     if pd.notna(e_match["_dt"])
@@ -606,6 +650,7 @@ def conciliar_extrato(
                 {
                     "status": "SO_NO_SISTEMA",
                     "id_sistema": s_row.get("id"),
+                    "aluna_sistema": s_aluna,
                     "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
                     "data_extrato": "",
                     "diff_dias": np.nan,
@@ -625,6 +670,7 @@ def conciliar_extrato(
             {
                 "status": "SO_NO_EXTRATO",
                 "id_sistema": np.nan,
+                "aluna_sistema": "Outro",
                 "data_sistema": "",
                 "data_extrato": e_dt.strftime("%d/%m/%Y") if pd.notna(e_dt) else "",
                 "diff_dias": np.nan,
@@ -671,7 +717,7 @@ def main() -> None:
 
             st.divider()
             st.header("Navegação")
-            pagina = st.radio("Ir para", menu_paginas)
+            pagina = st.radio("Ir para", menu_paginas, key="nav_pagina")
             if st.button("Atualizar dados", use_container_width=True):
                 st.cache_data.clear()
                 st.rerun()
@@ -689,7 +735,9 @@ def main() -> None:
         if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
             for _, row in df_alunas.iterrows():
                 if pd.notna(row.get("id")):
-                    mapa_id_aluna[int(row["id"])] = str(row.get("nome", "")).strip()
+                    mapa_id_aluna[int(row["id"])] = normalizar_texto_aluna(
+                        row.get("nome", ""), fallback="Outro"
+                    )
 
         mapa_id_cat: dict[int, str] = {}
         if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
@@ -768,7 +816,13 @@ def main() -> None:
 
             st.caption(f"Total de lançamentos registados: {total_lanc}")
             st.markdown("### Últimos lançamentos")
-            st.dataframe(formatar_df_br(df_lancamentos.tail(25)), use_container_width=True)
+            df_resumo = df_lancamentos.tail(25).copy()
+            if not df_resumo.empty:
+                df_resumo["aluna"] = [
+                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                    for _, r in df_resumo.iterrows()
+                ]
+            st.dataframe(formatar_df_br(df_resumo), use_container_width=True)
 
         elif pagina == "Lançamentos":
             st.subheader("Lançamentos")
@@ -795,7 +849,7 @@ def main() -> None:
                     if "categoria" in df_view.columns:
                         cat_txt = df_view["categoria"].fillna("").astype(str).str.strip()
                         nomes_c = nomes_c.where(nomes_c != "", cat_txt)
-                    df_view.insert(1, "categoria_resolvida", nomes_c.where(nomes_c != "", "—"))
+                    df_view.insert(1, "categoria_resolvida", nomes_c.where(nomes_c != "", "Outro"))
 
                 f1, f2, f3, f4 = st.columns(4)
                 with f1:
@@ -815,25 +869,33 @@ def main() -> None:
                     filtro_origem = st.selectbox("Origem", origens_disp, key="filtro_lanc_origem")
 
                 with f3:
-                    meses_disp = ["Todos"]
-                    dt_serie = (
-                        pd.to_datetime(df_view["data"], errors="coerce")
+                    meses_disp = (
+                        obter_opcoes_mes_ano(df_view["data"])
                         if "data" in df_view.columns
-                        else pd.Series(dtype="datetime64[ns]")
+                        else ["Todos"]
                     )
-                    if not dt_serie.empty and dt_serie.notna().any():
-                        meses_disp += sorted(
-                            dt_serie.dropna().dt.strftime("%m/%Y").unique().tolist(),
-                            reverse=True,
-                        )
                     filtro_mes = st.selectbox("Mês/Ano", meses_disp, key="filtro_lanc_mes")
 
                 with f4:
-                    busca_txt = (
-                        st.text_input("Buscar (nome / descrição)", key="filtro_lanc_busca")
+                    busca_aluna = (
+                        st.text_input(
+                            "Buscar aluna",
+                            placeholder="Ex.: Maria, Outro...",
+                            key="filtro_lanc_aluna",
+                        )
                         .strip()
                         .lower()
                     )
+
+                busca_txt = (
+                    st.text_input(
+                        "Buscar descrição / categoria",
+                        placeholder="Ex.: ESPETACULO, PIX, TELAO...",
+                        key="filtro_lanc_busca",
+                    )
+                    .strip()
+                    .lower()
+                )
 
                 if filtro_tipo != "Todos" and "tipo" in df_view.columns:
                     df_view = df_view[df_view["tipo"].astype(str).str.upper() == filtro_tipo]
@@ -841,11 +903,24 @@ def main() -> None:
                     df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
                 if filtro_mes != "Todos" and "data" in df_view.columns:
                     dt_f = pd.to_datetime(df_view["data"], errors="coerce")
-                    df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
+                    if filtro_mes == "Sem data":
+                        df_view = df_view[dt_f.isna()]
+                    else:
+                        df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
+                if busca_aluna:
+                    cols_aluna = [
+                        c for c in ("aluna", "aluna_nome_outros", "responsavel_aluna") if c in df_view.columns
+                    ]
+                    if cols_aluna:
+                        mask_a = pd.Series(False, index=df_view.index)
+                        for c in cols_aluna:
+                            serie_a = normalizar_aluna_serie(df_view[c], fallback="Outro").str.lower()
+                            mask_a = mask_a | serie_a.str.contains(busca_aluna, regex=False)
+                        df_view = df_view[mask_a]
                 if busca_txt:
                     cols_busca = [
                         c
-                        for c in ("aluna", "categoria_resolvida", "categoria", "descricao")
+                        for c in ("categoria_resolvida", "categoria", "descricao", "forma_pagamento")
                         if c in df_view.columns
                     ]
                     if cols_busca:
@@ -876,7 +951,7 @@ def main() -> None:
             mapa_aluna_id: dict[str, int] = {}
             if not df_alunas.empty and "nome" in df_alunas.columns:
                 for _, row in df_alunas.iterrows():
-                    nome = str(row.get("nome", "")).strip()
+                    nome = normalizar_texto_aluna(row.get("nome", ""), fallback="")
                     if nome:
                         nomes_alunas.append(nome)
                         if "id" in df_alunas.columns and pd.notna(row.get("id")):
@@ -946,6 +1021,7 @@ def main() -> None:
                     data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
                 if st.button("Salvar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
+                    nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
                     payload: dict[str, object] = {
                         "data": data_ref.strftime("%Y-%m-%d"),
                         "tipo": tipo_lanc,
@@ -956,11 +1032,10 @@ def main() -> None:
                     if descricao.strip():
                         payload["descricao"] = descricao.strip()
 
-                    if aluna_escolhida:
-                        if not aluna_eh_outros and aluna_escolhida in mapa_aluna_id:
-                            payload["aluna_id"] = mapa_aluna_id[aluna_escolhida]
-                        else:
-                            payload["aluna_nome_outros"] = aluna_escolhida
+                    if not aluna_eh_outros and nome_aluna_final in mapa_aluna_id:
+                        payload["aluna_id"] = mapa_aluna_id[nome_aluna_final]
+                    else:
+                        payload["aluna_nome_outros"] = nome_aluna_final
 
                     if categoria_escolhida:
                         if not cat_eh_outros and categoria_escolhida in mapa_cat_id:
@@ -972,18 +1047,17 @@ def main() -> None:
                             payload["categoria_nome_outros"] = categoria_escolhida
                             payload["categoria"] = categoria_escolhida
                     else:
-                        payload["categoria"] = "Outros"
+                        payload["categoria"] = "Outro"
 
                     try:
                         resp_ins = sb.table("lancamentos").insert(payload).execute()
                         novo_id = None
                         if resp_ins.data and isinstance(resp_ins.data, list):
                             novo_id = resp_ins.data[0].get("id")
-                        nome_snap = aluna_escolhida or "Sem aluna"
                         desc_snap = f" | {descricao.strip()}" if descricao.strip() else ""
                         titulo_snap = (
                             f"#{novo_id or '?'} — {data_ref.strftime('%d/%m/%Y')} | "
-                            f"{nome_snap} | {tipo_lanc} | {formatar_moeda(float(valor))}{desc_snap}"
+                            f"{nome_aluna_final} | {tipo_lanc} | {formatar_moeda(float(valor))}{desc_snap}"
                         )
                         registrar_auditoria(
                             sb=sb,
@@ -1308,9 +1382,31 @@ def main() -> None:
 
             df_conc_final = pd.DataFrame()
             with tab1:
-                st.write("Envie o extrato do SisBank (.csv, .xlsx ou .xls) para cruzar com os lançamentos.")
+                st.write("Escolha o mês/ano e envie o extrato (.csv, .xlsx ou .xls) para comparar.")
+                meses_conf = (
+                    obter_opcoes_mes_ano(df_lancamentos["data"])
+                    if not df_lancamentos.empty and "data" in df_lancamentos.columns
+                    else ["Todos"]
+                )
+
+                col_f1, col_f2 = st.columns(2)
+                with col_f1:
+                    mes_conf = st.selectbox("Mês/Ano para comparar", meses_conf, key="conf_mes_ano")
+                with col_f2:
+                    busca_aluna_conf = (
+                        st.text_input(
+                            "Buscar aluna na conferência",
+                            placeholder="Ex.: Maria, Outro...",
+                            key="conf_busca_aluna",
+                        )
+                        .strip()
+                        .lower()
+                    )
+
                 arquivo_ext = st.file_uploader(
-                    "Extrato SisBank", type=["csv", "xlsx", "xls"], key="upload_extrato_sisbank"
+                    "Extrato / Planilha para comparar",
+                    type=["csv", "xlsx", "xls"],
+                    key="upload_extrato_sisbank",
                 )
 
                 col_cfg1, col_cfg2, col_cfg3 = st.columns(3)
@@ -1388,6 +1484,14 @@ def main() -> None:
                             }
                         )
 
+                        if mes_conf != "Todos":
+                            if mes_conf == "Sem data":
+                                df_ext_norm = df_ext_norm[df_ext_norm["_dt"].isna()].copy()
+                            else:
+                                df_ext_norm = df_ext_norm[
+                                    df_ext_norm["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                ].copy()
+
                         df_sis = df_lancamentos.copy()
                         if not df_sis.empty:
                             if base_origens == "MANUAL" and "origem" in df_sis.columns:
@@ -1396,6 +1500,25 @@ def main() -> None:
                                 ]
 
                             df_sis["_dt"] = pd.to_datetime(df_sis.get("data"), errors="coerce")
+                            if mes_conf != "Todos":
+                                if mes_conf == "Sem data":
+                                    df_sis = df_sis[df_sis["_dt"].isna()].copy()
+                                else:
+                                    df_sis = df_sis[
+                                        df_sis["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                    ].copy()
+
+                            df_sis["_aluna_norm"] = [
+                                resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                                for _, r in df_sis.iterrows()
+                            ]
+                            if busca_aluna_conf:
+                                df_sis = df_sis[
+                                    df_sis["_aluna_norm"]
+                                    .str.lower()
+                                    .str.contains(busca_aluna_conf, regex=False)
+                                ].copy()
+
                             df_sis["_val_abs"] = pd.to_numeric(
                                 df_sis.get("valor"), errors="coerce"
                             ).fillna(0.0).abs()
