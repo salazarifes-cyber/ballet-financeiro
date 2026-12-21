@@ -81,7 +81,7 @@ def verificar_precisa_trocar_senha(sb: Client, email: str, user_meta: dict | Non
         if rows:
             return bool(rows[0].get("precisa_trocar_senha", False))
     except Exception:
-        pass
+        return True
     return False
 
 
@@ -127,9 +127,7 @@ def sair_sessao() -> None:
 def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
     st.title("🩰 Controle Financeiro — Escola de Balé")
     st.subheader("Troca de senha obrigatória (primeiro acesso)")
-    st.warning(
-        "Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema."
-    )
+    st.warning("Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema.")
     st.caption(
         "Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 caractere não numérico (sem espaços)."
     )
@@ -216,7 +214,7 @@ def tela_login() -> None:
         st.subheader("Pedido de cadastro / aprovação")
         st.caption(
             f"O pedido fica registado como PENDENTE e deve ser aprovado por {ADMIN_EMAIL}. "
-            "Após a aprovação, você receberá/usará uma senha inicial e precisará trocá-la no 1º login."
+            "Após a aprovação, você usará uma senha inicial e precisará trocá-la no 1º login."
         )
 
         with st.form("form_solicitar_acesso"):
