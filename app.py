@@ -1,9 +1,12 @@
 import io
+import urllib.parse
 from datetime import datetime, timezone
 import numpy as np
 import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
+
+ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -61,7 +64,7 @@ def fazer_login(email: str, senha: str) -> tuple[bool, str]:
             "access_token": session.access_token,
             "refresh_token": session.refresh_token,
         }
-        st.session_state["sb_user_email"] = getattr(user, "email", None) or email.strip()
+        st.session_state["sb_user_email"] = (getattr(user, "email", None) or email.strip()).lower()
         st.session_state["sb_user_id"] = getattr(user, "id", "")
         return True, "Login realizado."
     except Exception as exc:
@@ -79,25 +82,82 @@ def sair_sessao() -> None:
     st.rerun()
 
 
+def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> str:
+    assunto = urllib.parse.quote(f"[Financeiro Ballet] Pedido de acesso — {email_solicitante}")
+    corpo = urllib.parse.quote(
+        f"Olá,\n\nFoi solicitada aprovação de acesso ao Controle Financeiro — Escola de Balé.\n"
+        f"Nome: {nome}\n"
+        f"E-mail: {email_solicitante}\n"
+        f"Motivo/Função: {motivo or 'Não informado'}\n\n"
+        f"Aprove ou negue na aba Aprovações do sistema."
+    )
+    return f"mailto:{ADMIN_EMAIL}?subject={assunto}&body={corpo}"
+
+
 def tela_login() -> None:
     st.title("🩰 Controle Financeiro — Escola de Balé")
-    st.subheader("Acesso de Operadores")
-    st.caption("Entre com o e-mail e a senha cadastrados no Supabase Auth.")
 
-    with st.form("form_login_supabase"):
-        email = st.text_input("E-mail", placeholder="operador@escoladebale.com.br")
-        senha = st.text_input("Senha", type="password")
-        entrar = st.form_submit_button("Entrar", type="primary")
+    tab_login, tab_solicitar = st.tabs(["Entrar", "Solicitar acesso"])
 
-    if entrar:
-        if not email.strip() or not senha:
-            st.warning("Informe e-mail e senha.")
-            return
-        ok, msg = fazer_login(email, senha)
-        if ok:
-            st.rerun()
-        else:
-            st.error(msg)
+    with tab_login:
+        st.subheader("Acesso de Operadores")
+        st.caption("Entre com o e-mail e a senha aprovados pelo administrador.")
+
+        with st.form("form_login_supabase"):
+            email = st.text_input("E-mail", placeholder="operador@escoladebale.com.br")
+            senha = st.text_input("Senha", type="password")
+            entrar = st.form_submit_button("Entrar", type="primary")
+
+        if entrar:
+            if not email.strip() or not senha:
+                st.warning("Informe e-mail e senha.")
+                return
+            ok, msg = fazer_login(email, senha)
+            if ok:
+                st.rerun()
+            else:
+                st.error(msg)
+
+    with tab_solicitar:
+        st.subheader("Pedido de cadastro / aprovação")
+        st.caption(
+            f"O pedido fica registado como PENDENTE e deve ser aprovado por {ADMIN_EMAIL}."
+        )
+
+        with st.form("form_solicitar_acesso"):
+            nome = st.text_input("Nome completo")
+            email_sol = st.text_input("E-mail para acesso")
+            motivo = st.text_area("Função / observação (opcional)")
+            enviar = st.form_submit_button("Enviar pedido de aprovação", type="primary")
+
+        if enviar:
+            nome_clean = nome.strip()
+            email_clean = email_sol.strip().lower()
+            motivo_clean = motivo.strip()
+            if not nome_clean or "@" not in email_clean:
+                st.warning("Preencha nome e um e-mail válido.")
+                return
+
+            try:
+                sb = get_supabase_anon()
+                sb.table("solicitacoes_acesso").insert(
+                    {
+                        "nome": nome_clean,
+                        "email": email_clean,
+                        "motivo": motivo_clean or None,
+                        "status": "PENDENTE",
+                    }
+                ).execute()
+                st.success(
+                    f"Pedido registado como PENDENTE. Envie o aviso para {ADMIN_EMAIL} "
+                    f"usando o botão abaixo:"
+                )
+                link_mailto = montar_mailto_aprovacao(nome_clean, email_clean, motivo_clean)
+                st.link_button(f"Notificar {ADMIN_EMAIL} por e-mail", link_mailto)
+            except Exception as exc:
+                st.error(
+                    f"Não foi possível registar o pedido (verifique se o e-mail já foi solicitado): {exc}"
+                )
 
 
 def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataFrame:
@@ -121,7 +181,7 @@ def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
     for col in out.columns:
         col_low = col.lower()
-        if "alterado_em" in col_low or "criado_em" in col_low:
+        if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
             parsed = pd.to_datetime(out[col], errors="coerce")
             mask = parsed.notna()
             if mask.any():
@@ -395,10 +455,15 @@ def main() -> None:
         st.title("🩰 Controle Financeiro — Escola de Balé")
 
         sb = get_supabase_authed()
-        usuario_atual = str(st.session_state.get("sb_user_email") or "Operador").strip()
+        usuario_atual = str(st.session_state.get("sb_user_email") or "Operador").strip().lower()
+        eh_admin = usuario_atual == ADMIN_EMAIL
 
         if "lanc_form_seq" not in st.session_state:
             st.session_state["lanc_form_seq"] = 0
+
+        menu_paginas = ["Resumo", "Lançamentos", "Alunas", "Categorias", "Conferência"]
+        if eh_admin:
+            menu_paginas.append("Aprovações")
 
         with st.sidebar:
             st.header("Sessão")
@@ -408,10 +473,7 @@ def main() -> None:
 
             st.divider()
             st.header("Navegação")
-            pagina = st.radio(
-                "Ir para",
-                ["Resumo", "Lançamentos", "Alunas", "Categorias", "Conferência"],
-            )
+            pagina = st.radio("Ir para", menu_paginas)
             if st.button("Atualizar dados", use_container_width=True):
                 st.cache_data.clear()
                 st.rerun()
@@ -437,7 +499,40 @@ def main() -> None:
                 if pd.notna(row.get("id")):
                     mapa_id_cat[int(row["id"])] = str(row.get("nome", "")).strip()
 
-        if pagina == "Resumo":
+        if pagina == "Aprovações" and eh_admin:
+            st.subheader("Aprovações de acesso")
+            st.caption(f"Pedidos enviados para aprovação de {ADMIN_EMAIL}.")
+            df_solic = carregar_tabela(sb, "solicitacoes_acesso", opcional=True)
+            if df_solic.empty:
+                st.info("Nenhuma solicitação registada.")
+            else:
+                st.dataframe(formatar_df_br(df_solic), use_container_width=True)
+                pendentes = df_solic[df_solic["status"] == "PENDENTE"] if "status" in df_solic.columns else pd.DataFrame()
+                for _, req in pendentes.iterrows():
+                    req_id = int(req["id"])
+                    col_a, col_b, col_c = st.columns([4, 1, 1])
+                    col_a.write(f"**{req.get('nome', '')}** — {req.get('email', '')}")
+                    if col_b.button("Aprovar", key=f"aprov_{req_id}"):
+                        sb.table("solicitacoes_acesso").update(
+                            {
+                                "status": "APROVADO",
+                                "decidido_em": datetime.now(timezone.utc).isoformat(),
+                                "decidido_por": usuario_atual,
+                            }
+                        ).eq("id", req_id).execute()
+                        st.success(f"Aprovado: {req.get('email')}. Crie/confirme o usuário em Supabase Auth.")
+                        st.rerun()
+                    if col_c.button("Negar", key=f"negar_{req_id}"):
+                        sb.table("solicitacoes_acesso").update(
+                            {
+                                "status": "NEGADO",
+                                "decidido_em": datetime.now(timezone.utc).isoformat(),
+                                "decidido_por": usuario_atual,
+                            }
+                        ).eq("id", req_id).execute()
+                        st.rerun()
+
+        elif pagina == "Resumo":
             st.subheader("Resumo Geral")
             total_lanc = len(df_lancamentos)
             total_alunas = len(df_alunas)
