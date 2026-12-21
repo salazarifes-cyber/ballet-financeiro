@@ -395,6 +395,23 @@ def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataF
         raise
 
 
+def parse_datas_seguro(serie: pd.Series) -> pd.Series:
+    s = serie.where(serie.notna(), other="").astype(str).str.strip()
+    s = s.str.slice(0, 10)
+    dt = pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
+    faltando = dt.isna()
+    if faltando.any():
+        dt.loc[faltando] = pd.to_datetime(
+            s.loc[faltando], format="%d/%m/%Y", errors="coerce"
+        )
+    faltando2 = dt.isna()
+    if faltando2.any():
+        dt.loc[faltando2] = pd.to_datetime(
+            serie.loc[faltando2], errors="coerce", dayfirst=True
+        )
+    return dt
+
+
 def normalizar_aluna_serie(serie: pd.Series, fallback: str = "Outro") -> pd.Series:
     limpa = serie.where(serie.notna(), other=fallback).astype(str).str.strip()
     return limpa.where(~limpa.isin(VALORES_INVALIDOS_ALUNA), other=fallback)
@@ -430,7 +447,7 @@ def formatar_df_br(
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
         elif "data" in col_low:
-            parsed = pd.to_datetime(out[col], errors="coerce")
+            parsed = parse_datas_seguro(out[col])
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
@@ -629,7 +646,9 @@ def montar_titulo_lancamento(row: dict, mapa_id_aluna: dict[int, str]) -> str:
     lid = row.get("id", "?")
     dt_txt = str(row.get("data", "") or "")
     try:
-        dt_txt = pd.to_datetime(dt_txt).strftime("%d/%m/%Y")
+        parsed = parse_datas_seguro(pd.Series([dt_txt])).iloc[0]
+        if pd.notna(parsed):
+            dt_txt = parsed.strftime("%d/%m/%Y")
     except Exception:
         pass
     nome_aluna = resolver_nome_aluna_row(row, mapa_id_aluna)
@@ -665,7 +684,7 @@ def registrar_auditoria(
 
 
 def obter_opcoes_mes_ano(serie_datas: pd.Series) -> list[str]:
-    dt = pd.to_datetime(serie_datas, errors="coerce", dayfirst=True)
+    dt = parse_datas_seguro(serie_datas)
     chaves = sorted(
         {d.strftime("%m/%Y") for d in dt.dropna()},
         key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
@@ -689,7 +708,6 @@ def renderizar_pizza_matplotlib(
         st.info("Sem valores positivos para montar o gráfico.")
         return
 
-    # Agrupa excesso em "Outros" para manter leitura limpa se houver muitas fatias
     if len(dados) > 7:
         dados_ord = sorted(dados, key=lambda x: x[1], reverse=True)
         top = dados_ord[:6]
@@ -732,8 +750,10 @@ def renderizar_pizza_matplotlib(
         frameon=False,
         fontsize=8.5,
     )
-    plt.tight_layout()
-    st.pyplot(fig, use_container_width=True)
+    buf = io.BytesIO()
+    fig.savefig(buf, format="png", bbox_inches="tight", transparent=True, dpi=150)
+    buf.seek(0)
+    st.image(buf, use_container_width=True)
     plt.close(fig)
 
 
@@ -879,7 +899,7 @@ def renderizar_painel_resumo(
     else:
         df_base["categoria_resolvida"] = "Outro"
 
-    df_base["_dt"] = pd.to_datetime(df_base.get("data"), errors="coerce", dayfirst=True)
+    df_base["_dt"] = parse_datas_seguro(df_base.get("data", pd.Series("", index=df_base.index)))
     df_base["_val"] = pd.to_numeric(df_base.get("valor"), errors="coerce").fillna(0.0)
     df_base["_tipo"] = (
         df_base.get("tipo", pd.Series("", index=df_base.index))
@@ -904,8 +924,8 @@ def renderizar_painel_resumo(
         .replace("", "OUTROS")
     )
 
-    # Linha 1: Período e Origem
-    c_modo, c_det1, c_det2, c_orig = st.columns([1.3, 1.2, 1.2, 1.1])
+    # Linha 1: Período, Origem e Tipo
+    c_modo, c_det1, c_det2, c_orig, c_tipo = st.columns([1.2, 1.1, 1.1, 1.0, 1.0])
     with c_modo:
         modo_periodo = st.selectbox(
             "Modo do resumo",
@@ -986,6 +1006,9 @@ def renderizar_painel_resumo(
         origens_res = ["Todos"] + sorted([o for o in df_base["_origem"].unique() if o])
         origem_res = st.selectbox("Origem", origens_res, key="resumo_origem")
 
+    with c_tipo:
+        tipo_res = st.selectbox("Tipo", ["Todos", "ENTRADA", "SAIDA"], key="resumo_tipo")
+
     # Linha 2: Escolha de filtrar por Aluna / Categoria com sugestão ao digitar
     f_modo, f_alvo, f_texto = st.columns([1.0, 1.8, 1.4])
     with f_modo:
@@ -1040,6 +1063,11 @@ def renderizar_painel_resumo(
         if not df_anterior.empty:
             df_anterior = df_anterior[df_anterior["_origem"] == origem_res].copy()
 
+    if tipo_res != "Todos":
+        df_filtrado = df_filtrado[df_filtrado["_tipo"] == tipo_res].copy()
+        if not df_anterior.empty:
+            df_anterior = df_anterior[df_anterior["_tipo"] == tipo_res].copy()
+
     if foco_filtro == "Aluna" and aluna_sel:
         df_filtrado = df_filtrado[
             normalizar_aluna_serie(df_filtrado["aluna"], fallback="Outro") == aluna_sel
@@ -1078,6 +1106,8 @@ def renderizar_painel_resumo(
         extra_foco = f" | Aluna: **{aluna_sel}**"
     elif foco_filtro == "Categoria" and cat_sel:
         extra_foco = f" | Categoria: **{cat_sel}**"
+    if tipo_res != "Todos":
+        extra_foco += f" | Tipo: **{tipo_res}**"
 
     st.caption(
         f"Recorte ativo: **{rotulo_periodo}**{extra_foco} | Base total: {total_lanc_base} lançamentos"
@@ -1111,14 +1141,24 @@ def renderizar_painel_resumo(
 
     st.caption(f"Ticket médio de entrada no recorte: **{formatar_moeda(ticket_ent)}**")
 
-    # Gráficos tipo pizza / rosca com cores distintas
     g1, g2, g3 = st.columns(3)
     with g1:
+        labels_es = []
+        vals_es = []
+        cores_es = []
+        if entradas > 0:
+            labels_es.append("Entradas")
+            vals_es.append(entradas)
+            cores_es.append("#22c55e")
+        if saidas > 0:
+            labels_es.append("Saídas")
+            vals_es.append(saidas)
+            cores_es.append("#ef4444")
         renderizar_pizza_matplotlib(
-            labels=["Entradas", "Saídas"],
-            valores=[entradas, saidas],
+            labels=labels_es,
+            valores=vals_es,
             titulo="Entradas vs. Saídas",
-            cores=["#22c55e", "#ef4444"],
+            cores=cores_es,
             donut=True,
         )
 
@@ -1144,7 +1184,6 @@ def renderizar_painel_resumo(
             donut=False,
         )
 
-    # Resumo detalhado de Entradas e Saídas por categoria
     e_col, s_col = st.columns(2)
     with e_col:
         st.markdown("#### Resumo de Entradas por categoria")
@@ -1195,7 +1234,7 @@ def renderizar_painel_resumo(
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     )
 
-    st.markdown("### Lançamentos do recorte")
+    st.markdown("### Últimos lançamentos")
     qtd_linhas = st.selectbox(
         "Quantidade exibida",
         [25, 50, 100, "Todos"],
@@ -1400,7 +1439,7 @@ def main() -> None:
                 if filtro_origem != "Todos" and "origem" in df_view.columns:
                     df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
                 if filtro_mes != "Todos" and "data" in df_view.columns:
-                    dt_f = pd.to_datetime(df_view["data"], errors="coerce", dayfirst=True)
+                    dt_f = parse_datas_seguro(df_view["data"])
                     if filtro_mes == "Sem data":
                         df_view = df_view[dt_f.isna()]
                     else:
@@ -1612,7 +1651,7 @@ def main() -> None:
                         st.caption(montar_titulo_lancamento(atual, mapa_id_aluna))
 
                         try:
-                            data_atual = pd.to_datetime(atual.get("data")).date()
+                            data_atual = parse_datas_seguro(pd.Series([atual.get("data")])).iloc[0].date()
                         except Exception:
                             data_atual = pd.Timestamp.today().date()
 
@@ -2005,7 +2044,7 @@ def main() -> None:
                             )
 
                         valores_raw = parse_valor_br(df_ext[col_valor])
-                        datas_raw = pd.to_datetime(df_ext[col_data], errors="coerce", dayfirst=True)
+                        datas_raw = parse_datas_seguro(df_ext[col_data])
 
                         if col_tipo != "(inferir pelo sinal)":
                             tipos_ext = (
@@ -2048,8 +2087,8 @@ def main() -> None:
                                     df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
                                 ]
 
-                            df_sis["_dt"] = pd.to_datetime(
-                                df_sis.get("data"), errors="coerce", dayfirst=True
+                            df_sis["_dt"] = parse_datas_seguro(
+                                df_sis.get("data", pd.Series("", index=df_sis.index))
                             )
                             if mes_conf != "Todos":
                                 if mes_conf == "Sem data":
