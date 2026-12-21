@@ -917,24 +917,34 @@ def main() -> None:
                         st.error(f"Falha ao inserir: {exc}")
 
             if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-                with st.expander("Editar ou excluir lançamento (busca por ID)"):
+                with st.expander("Editar ou excluir lançamento (busca por ID)", expanded=False):
                     mapa_lanc: dict[int, dict] = {}
                     for _, row in df_lancamentos.iterrows():
                         if pd.notna(row.get("id")):
                             mapa_lanc[int(row["id"])] = row.to_dict()
 
-                    lanc_id_busca = int(
-                        st.number_input(
-                            "Digite o ID do lançamento",
-                            min_value=1,
-                            step=1,
-                            value=int(sorted(mapa_lanc.keys())[-1]) if mapa_lanc else 1,
-                            key="edit_lanc_id_input",
+                    col_id, col_limpar = st.columns([4, 1])
+                    with col_id:
+                        lanc_id_busca = int(
+                            st.number_input(
+                                "Digite o ID do lançamento (0 = em branco)",
+                                min_value=0,
+                                step=1,
+                                value=0,
+                                key="edit_lanc_id_input",
+                            )
                         )
-                    )
+                    with col_limpar:
+                        st.write("")
+                        st.write("")
+                        if st.button("Limpar", key="btn_limpar_edit_lanc"):
+                            st.session_state["edit_lanc_id_input"] = 0
+                            st.rerun()
 
-                    atual = mapa_lanc.get(lanc_id_busca)
-                    if not atual:
+                    atual = mapa_lanc.get(lanc_id_busca) if lanc_id_busca > 0 else None
+                    if lanc_id_busca == 0:
+                        st.caption("Nenhum lançamento selecionado. Digite um ID para editar ou excluir.")
+                    elif not atual:
                         st.info(f"Nenhum lançamento encontrado com o ID #{lanc_id_busca}.")
                     else:
                         st.caption(montar_titulo_lancamento(atual, mapa_id_aluna))
