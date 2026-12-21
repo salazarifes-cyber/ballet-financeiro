@@ -160,7 +160,10 @@ def main() -> None:
                 if "categoria_nome_outros" in df_view.columns:
                     outros_c = df_view["categoria_nome_outros"].fillna("").astype(str).str.strip()
                     nomes_c = nomes_c.where(nomes_c != "", outros_c)
-                df_view.insert(1, "categoria", nomes_c.where(nomes_c != "", "—"))
+                if "categoria" in df_view.columns:
+                    cat_txt = df_view["categoria"].fillna("").astype(str).str.strip()
+                    nomes_c = nomes_c.where(nomes_c != "", cat_txt)
+                df_view.insert(1, "categoria_resolvida", nomes_c.where(nomes_c != "", "—"))
 
             f1, f2, f3, f4 = st.columns(4)
             with f1:
@@ -208,7 +211,11 @@ def main() -> None:
                 dt_f = pd.to_datetime(df_view["data"], errors="coerce")
                 df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
             if busca_txt:
-                cols_busca = [c for c in ("aluna", "categoria", "descricao") if c in df_view.columns]
+                cols_busca = [
+                    c
+                    for c in ("aluna", "categoria_resolvida", "categoria", "descricao")
+                    if c in df_view.columns
+                ]
                 if cols_busca:
                     mask_b = pd.Series(False, index=df_view.index)
                     for c in cols_busca:
@@ -245,6 +252,7 @@ def main() -> None:
 
         opcoes_categorias: list[str] = []
         mapa_cat_id: dict[str, int] = {}
+        mapa_cat_nome_puro: dict[str, str] = {}
         if not df_categorias.empty and "nome" in df_categorias.columns:
             for _, row in df_categorias.iterrows():
                 nome = str(row.get("nome", "")).strip()
@@ -252,6 +260,7 @@ def main() -> None:
                 if nome:
                     rotulo = f"{nome} ({tipo})" if tipo else nome
                     opcoes_categorias.append(rotulo)
+                    mapa_cat_nome_puro[rotulo] = nome
                     if "id" in df_categorias.columns and pd.notna(row.get("id")):
                         mapa_cat_id[rotulo] = int(row["id"])
 
@@ -305,8 +314,14 @@ def main() -> None:
                 if categoria_escolhida:
                     if not cat_eh_outros and categoria_escolhida in mapa_cat_id:
                         payload["categoria_id"] = mapa_cat_id[categoria_escolhida]
+                        payload["categoria"] = mapa_cat_nome_puro.get(
+                            categoria_escolhida, categoria_escolhida
+                        )
                     else:
                         payload["categoria_nome_outros"] = categoria_escolhida
+                        payload["categoria"] = categoria_escolhida
+                else:
+                    payload["categoria"] = "Outros"
 
                 try:
                     sb.table("lancamentos").insert(payload).execute()
