@@ -1,4 +1,5 @@
 import io
+from datetime import datetime, timezone
 import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
@@ -20,10 +21,15 @@ def get_supabase() -> Client:
     return create_client(url, key)
 
 
-def carregar_tabela(sb: Client, tabela: str) -> pd.DataFrame:
-    resp = sb.table(tabela).select("*").execute()
-    dados = resp.data or []
-    return pd.DataFrame(dados)
+def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataFrame:
+    try:
+        resp = sb.table(tabela).select("*").execute()
+        dados = resp.data or []
+        return pd.DataFrame(dados)
+    except Exception:
+        if opcional:
+            return pd.DataFrame()
+        raise
 
 
 def formatar_moeda(valor: float) -> str:
@@ -35,7 +41,13 @@ def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
         return df
     out = df.copy()
     for col in out.columns:
-        if "data" in col.lower():
+        col_low = col.lower()
+        if "alterado_em" in col_low or "criado_em" in col_low:
+            parsed = pd.to_datetime(out[col], errors="coerce")
+            mask = parsed.notna()
+            if mask.any():
+                out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
+        elif "data" in col_low:
             parsed = pd.to_datetime(out[col], errors="coerce")
             mask = parsed.notna()
             if mask.any():
@@ -92,6 +104,43 @@ def resolver_nome_aluna_row(row: dict, mapa_id_aluna: dict[int, str]) -> str:
     return aluna_txt if aluna_txt else "Sem aluna"
 
 
+def montar_titulo_lancamento(row: dict, mapa_id_aluna: dict[int, str]) -> str:
+    lid = row.get("id", "?")
+    dt_txt = str(row.get("data", "") or "")
+    try:
+        dt_txt = pd.to_datetime(dt_txt).strftime("%d/%m/%Y")
+    except Exception:
+        pass
+    nome_aluna = resolver_nome_aluna_row(row, mapa_id_aluna)
+    tipo_txt = str(row.get("tipo", "") or "").upper()
+    val_num = float(pd.to_numeric(row.get("valor", 0), errors="coerce") or 0.0)
+    desc_txt = str(row.get("descricao", "") or "").strip()
+    base = f"#{lid} — {dt_txt} | {nome_aluna} | {tipo_txt} | {formatar_moeda(val_num)}"
+    return f"{base} | {desc_txt}" if desc_txt else base
+
+
+def registrar_auditoria(
+    sb: Client,
+    lancamento_id: int | None,
+    titulo_snapshot: str,
+    acao: str,
+    usuario: str,
+    resumo_alteracoes: str,
+) -> None:
+    payload = {
+        "lancamento_id": lancamento_id,
+        "titulo_snapshot": titulo_snapshot,
+        "acao": acao,
+        "usuario": usuario.strip() or "Não identificado",
+        "resumo_alteracoes": resumo_alteracoes,
+        "alterado_em": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        sb.table("lancamentos_auditoria").insert(payload).execute()
+    except Exception as exc:
+        st.warning(f"Lançamento salvo, mas não foi possível gravar o histórico: {exc}")
+
+
 def main() -> None:
     st.title("🩰 Controle Financeiro — Escola de Balé")
 
@@ -101,6 +150,16 @@ def main() -> None:
         st.session_state["lanc_form_seq"] = 0
 
     with st.sidebar:
+        st.header("Operador")
+        usuario_atual = st.text_input(
+            "Quem está lançando/editando",
+            value=st.session_state.get("usuario_operador", ""),
+            placeholder="Ex.: Polydiana / Christopher",
+            key="usuario_operador",
+        ).strip()
+        st.caption("Futuro: login individual com senha via Supabase Auth.")
+
+        st.divider()
         st.header("Navegação")
         pagina = st.radio(
             "Ir para",
@@ -114,6 +173,7 @@ def main() -> None:
         df_alunas = carregar_tabela(sb, "alunas")
         df_categorias = carregar_tabela(sb, "categorias")
         df_lancamentos = carregar_tabela(sb, "lancamentos")
+        df_auditoria = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
     except Exception as exc:
         st.error(f"Erro ao consultar o Supabase: {exc}")
         st.stop()
@@ -365,7 +425,27 @@ def main() -> None:
                     payload["categoria"] = "Outros"
 
                 try:
-                    sb.table("lancamentos").insert(payload).execute()
+                    resp_ins = sb.table("lancamentos").insert(payload).execute()
+                    novo_id = None
+                    if resp_ins.data and isinstance(resp_ins.data, list):
+                        novo_id = resp_ins.data[0].get("id")
+                    nome_snap = aluna_escolhida or "Sem aluna"
+                    desc_snap = f" | {descricao.strip()}" if descricao.strip() else ""
+                    titulo_snap = (
+                        f"#{novo_id or '?'} — {data_ref.strftime('%d/%m/%Y')} | "
+                        f"{nome_snap} | {tipo_lanc} | {formatar_moeda(float(valor))}{desc_snap}"
+                    )
+                    registrar_auditoria(
+                        sb=sb,
+                        lancamento_id=int(novo_id) if novo_id is not None else None,
+                        titulo_snapshot=titulo_snap,
+                        acao="CRIAR",
+                        usuario=usuario_atual,
+                        resumo_alteracoes=(
+                            f"Criado ({origem_lanc}, {forma_pgto}, "
+                            f"categoria={payload.get('categoria')})"
+                        ),
+                    )
                     st.session_state["lanc_form_seq"] = seq + 1
                     st.session_state["lanc_feedback"] = (
                         f"Lançamento salvo ({data_ref.strftime('%d/%m/%Y')})."
@@ -375,35 +455,27 @@ def main() -> None:
                     st.error(f"Falha ao inserir: {exc}")
 
         if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-            with st.expander("Editar ou excluir lançamento"):
-                opcoes_ids = []
+            with st.expander("Editar ou excluir lançamento (busca por ID)"):
                 mapa_lanc: dict[int, dict] = {}
                 for _, row in df_lancamentos.iterrows():
                     if pd.notna(row.get("id")):
-                        lid = int(row["id"])
-                        row_dict = row.to_dict()
-                        mapa_lanc[lid] = row_dict
-                        dt_txt = str(row.get("data", ""))
-                        try:
-                            dt_txt = pd.to_datetime(dt_txt).strftime("%d/%m/%Y")
-                        except Exception:
-                            pass
-                        nome_aluna_lbl = resolver_nome_aluna_row(row_dict, mapa_id_aluna)
-                        tipo_txt = str(row.get("tipo", ""))
-                        val_txt = formatar_moeda(
-                            float(pd.to_numeric(row.get("valor", 0), errors="coerce") or 0.0)
-                        )
-                        rotulo = f"#{lid} — {dt_txt} | {nome_aluna_lbl} | {tipo_txt} | {val_txt}"
-                        opcoes_ids.append((rotulo, lid))
+                        mapa_lanc[int(row["id"])] = row.to_dict()
 
-                if opcoes_ids:
-                    rotulos = [r for r, _ in opcoes_ids]
-                    mapa_rotulo_id = dict(opcoes_ids)
-                    sel_rotulo = st.selectbox(
-                        "Selecionar lançamento", rotulos, key="edit_lanc_select"
+                lanc_id_busca = int(
+                    st.number_input(
+                        "Digite o ID do lançamento",
+                        min_value=1,
+                        step=1,
+                        value=int(sorted(mapa_lanc.keys())[-1]) if mapa_lanc else 1,
+                        key="edit_lanc_id_input",
                     )
-                    lanc_id = mapa_rotulo_id[sel_rotulo]
-                    atual = mapa_lanc[lanc_id]
+                )
+
+                atual = mapa_lanc.get(lanc_id_busca)
+                if not atual:
+                    st.info(f"Nenhum lançamento encontrado com o ID #{lanc_id_busca}.")
+                else:
+                    st.caption(montar_titulo_lancamento(atual, mapa_id_aluna))
 
                     try:
                         data_atual = pd.to_datetime(atual.get("data")).date()
@@ -415,25 +487,34 @@ def main() -> None:
                         tipos_e = ["ENTRADA", "SAIDA"]
                         tipo_atual = str(atual.get("tipo", "ENTRADA")).upper()
                         idx_t = tipos_e.index(tipo_atual) if tipo_atual in tipos_e else 0
-                        novo_tipo = st.selectbox("Tipo", tipos_e, index=idx_t, key="edit_lanc_tipo")
+                        novo_tipo = st.selectbox(
+                            "Tipo", tipos_e, index=idx_t, key=f"edit_lanc_tipo_{lanc_id_busca}"
+                        )
                     with col_e2:
                         origens_e = ["MANUAL", "SISBANK"]
                         origem_atual = str(atual.get("origem", "MANUAL")).upper()
                         idx_o = origens_e.index(origem_atual) if origem_atual in origens_e else 0
                         nova_origem = st.selectbox(
-                            "Origem", origens_e, index=idx_o, key="edit_lanc_origem"
+                            "Origem",
+                            origens_e,
+                            index=idx_o,
+                            key=f"edit_lanc_origem_{lanc_id_busca}",
                         )
                     with col_e3:
                         forma_atual = str(atual.get("forma_pagamento", "PIX")).upper()
                         idx_p = formas_pgto.index(forma_atual) if forma_atual in formas_pgto else 0
                         nova_forma = st.selectbox(
-                            "Forma de pagamento", formas_pgto, index=idx_p, key="edit_lanc_forma"
+                            "Forma de pagamento",
+                            formas_pgto,
+                            index=idx_p,
+                            key=f"edit_lanc_forma_{lanc_id_busca}",
                         )
 
+                    desc_atual = str(atual.get("descricao", "") or "")
                     nova_desc = st.text_input(
                         "Descrição",
-                        value=str(atual.get("descricao", "") or ""),
-                        key="edit_lanc_desc",
+                        value=desc_atual,
+                        key=f"edit_lanc_desc_{lanc_id_busca}",
                     )
                     valor_atual = float(
                         pd.to_numeric(atual.get("valor", 0), errors="coerce") or 0.0
@@ -444,19 +525,28 @@ def main() -> None:
                         value=valor_atual,
                         step=10.0,
                         format="%.2f",
-                        key="edit_lanc_valor",
+                        key=f"edit_lanc_valor_{lanc_id_busca}",
                     )
 
                     try:
                         nova_data = st.date_input(
-                            "Data", value=data_atual, format="DD/MM/YYYY", key="edit_lanc_data"
+                            "Data",
+                            value=data_atual,
+                            format="DD/MM/YYYY",
+                            key=f"edit_lanc_data_{lanc_id_busca}",
                         )
                     except TypeError:
-                        nova_data = st.date_input("Data", value=data_atual, key="edit_lanc_data")
+                        nova_data = st.date_input(
+                            "Data", value=data_atual, key=f"edit_lanc_data_{lanc_id_busca}"
+                        )
 
                     b1, b2 = st.columns(2)
                     with b1:
-                        if st.button("Guardar alterações", type="primary", key="btn_atualizar_lanc"):
+                        if st.button(
+                            "Guardar alterações",
+                            type="primary",
+                            key=f"btn_atualizar_lanc_{lanc_id_busca}",
+                        ):
                             payload_upd = {
                                 "data": nova_data.strftime("%Y-%m-%d"),
                                 "tipo": novo_tipo,
@@ -465,10 +555,43 @@ def main() -> None:
                                 "valor": float(novo_valor),
                                 "descricao": nova_desc.strip() or None,
                             }
+                            diffs = []
+                            if data_atual.strftime("%Y-%m-%d") != payload_upd["data"]:
+                                diffs.append(
+                                    f"data: {data_atual.strftime('%d/%m/%Y')} -> {nova_data.strftime('%d/%m/%Y')}"
+                                )
+                            if tipo_atual != novo_tipo:
+                                diffs.append(f"tipo: {tipo_atual} -> {novo_tipo}")
+                            if origem_atual != nova_origem:
+                                diffs.append(f"origem: {origem_atual} -> {nova_origem}")
+                            if forma_atual != nova_forma:
+                                diffs.append(f"pagamento: {forma_atual} -> {nova_forma}")
+                            if round(valor_atual, 2) != round(float(novo_valor), 2):
+                                diffs.append(
+                                    f"valor: {formatar_moeda(valor_atual)} -> {formatar_moeda(float(novo_valor))}"
+                                )
+                            if desc_atual.strip() != (nova_desc.strip() or ""):
+                                diffs.append(
+                                    f"descrição: '{desc_atual.strip()}' -> '{nova_desc.strip()}'"
+                                )
+
                             try:
-                                sb.table("lancamentos").update(payload_upd).eq("id", lanc_id).execute()
+                                sb.table("lancamentos").update(payload_upd).eq(
+                                    "id", lanc_id_busca
+                                ).execute()
+                                titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
+                                registrar_auditoria(
+                                    sb=sb,
+                                    lancamento_id=lanc_id_busca,
+                                    titulo_snapshot=titulo_snap,
+                                    acao="EDITAR",
+                                    usuario=usuario_atual,
+                                    resumo_alteracoes="; ".join(diffs)
+                                    if diffs
+                                    else "Salvo sem alteração de campos",
+                                )
                                 st.session_state["lanc_feedback"] = (
-                                    f"Lançamento #{lanc_id} atualizado."
+                                    f"Lançamento #{lanc_id_busca} atualizado."
                                 )
                                 st.rerun()
                             except Exception as exc:
@@ -476,20 +599,82 @@ def main() -> None:
 
                     with b2:
                         confirmar_exc = st.checkbox(
-                            "Confirmar exclusão definitiva", key="chk_exc_lanc"
+                            "Confirmar exclusão definitiva",
+                            key=f"chk_exc_lanc_{lanc_id_busca}",
                         )
-                        if st.button("Excluir lançamento", key="btn_excluir_lanc"):
+                        if st.button(
+                            "Excluir lançamento", key=f"btn_excluir_lanc_{lanc_id_busca}"
+                        ):
                             if not confirmar_exc:
                                 st.warning("Marque a confirmação antes de excluir.")
                             else:
                                 try:
-                                    sb.table("lancamentos").delete().eq("id", lanc_id).execute()
+                                    titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
+                                    sb.table("lancamentos").delete().eq(
+                                        "id", lanc_id_busca
+                                    ).execute()
+                                    registrar_auditoria(
+                                        sb=sb,
+                                        lancamento_id=lanc_id_busca,
+                                        titulo_snapshot=titulo_snap,
+                                        acao="EXCLUIR",
+                                        usuario=usuario_atual,
+                                        resumo_alteracoes="Registro excluído definitivamente",
+                                    )
                                     st.session_state["lanc_feedback"] = (
-                                        f"Lançamento #{lanc_id} excluído."
+                                        f"Lançamento #{lanc_id_busca} excluído."
                                     )
                                     st.rerun()
                                 except Exception as exc:
                                     st.error(f"Falha ao excluir: {exc}")
+
+        with st.expander("Histórico de modificações (buscar por ID ou título)"):
+            if df_auditoria.empty:
+                st.info("Ainda não há registros de auditoria (ou a tabela ainda não foi criada).")
+            else:
+                busca_hist = st.text_input(
+                    "Buscar no histórico (ID, nome da aluna, descrição ou usuário)",
+                    key="filtro_hist_busca",
+                ).strip().lower()
+
+                df_h = df_auditoria.copy()
+                if "alterado_em" in df_h.columns:
+                    df_h = df_h.sort_values(by="alterado_em", ascending=False)
+
+                if busca_hist:
+                    cols_h = [
+                        c
+                        for c in (
+                            "lancamento_id",
+                            "titulo_snapshot",
+                            "acao",
+                            "usuario",
+                            "resumo_alteracoes",
+                        )
+                        if c in df_h.columns
+                    ]
+                    if cols_h:
+                        mask_h = pd.Series(False, index=df_h.index)
+                        for c in cols_h:
+                            mask_h = mask_h | df_h[c].fillna("").astype(str).str.lower().str.contains(
+                                busca_hist, regex=False
+                            )
+                        df_h = df_h[mask_h]
+
+                cols_ordem = [
+                    c
+                    for c in (
+                        "alterado_em",
+                        "lancamento_id",
+                        "acao",
+                        "usuario",
+                        "titulo_snapshot",
+                        "resumo_alteracoes",
+                    )
+                    if c in df_h.columns
+                ]
+                df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
+                st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True)
 
     elif pagina == "Alunas":
         st.subheader("Alunas")
@@ -533,19 +718,24 @@ def main() -> None:
         st.subheader("Conferência e Exportação")
         st.write("Verifique os registros carregados do Supabase antes de conciliar.")
 
-        tab1, tab2, tab3 = st.tabs(["Lançamentos", "Alunas", "Categorias"])
+        tab1, tab2, tab3, tab4 = st.tabs(
+            ["Lançamentos", "Alunas", "Categorias", "Histórico"]
+        )
         with tab1:
             st.dataframe(formatar_df_br(df_lancamentos), use_container_width=True)
         with tab2:
             st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
         with tab3:
             st.dataframe(formatar_df_br(df_categorias), use_container_width=True)
+        with tab4:
+            st.dataframe(formatar_df_br(df_auditoria), use_container_width=True)
 
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
             formatar_df_br(df_lancamentos).to_excel(writer, sheet_name="lancamentos", index=False)
             formatar_df_br(df_alunas).to_excel(writer, sheet_name="alunas", index=False)
             formatar_df_br(df_categorias).to_excel(writer, sheet_name="categorias", index=False)
+            formatar_df_br(df_auditoria).to_excel(writer, sheet_name="historico", index=False)
         buffer.seek(0)
 
         st.download_button(
