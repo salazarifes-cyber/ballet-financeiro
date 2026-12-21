@@ -8,6 +8,7 @@ import time
 import urllib.parse
 from datetime import datetime, timezone
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
@@ -26,6 +27,17 @@ COLUNAS_OCULTAS_TELA = {
 }
 COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
+PALETA_PIZZA = [
+    "#ff7f50",  # coral / salmão forte
+    "#2e86ab",  # azul petróleo
+    "#f6ae2d",  # amarelo ouro
+    "#55a630",  # verde folha
+    "#9b5de5",  # roxo
+    "#f15bb5",  # rosa
+    "#00bbf9",  # ciano
+    "#e76f51",  # terracota
+    "#6c757d",  # cinza
+]
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -571,6 +583,29 @@ def select_com_busca_e_outros(
     return (escolha or "").strip(), False
 
 
+def select_pesquisavel_opcional(
+    label: str,
+    opcoes: list[str],
+    key_select: str,
+    placeholder: str = "Digite para buscar...",
+) -> str | None:
+    opcoes_limpas = sorted({o.strip() for o in opcoes if o and o.strip()})
+    try:
+        escolha = st.selectbox(
+            label,
+            options=opcoes_limpas,
+            index=None,
+            placeholder=placeholder,
+            key=key_select,
+        )
+    except TypeError:
+        lista = ["(Todos)"] + opcoes_limpas
+        escolha = st.selectbox(label, options=lista, index=0, key=key_select)
+        if escolha == "(Todos)":
+            return None
+    return escolha
+
+
 def resolver_nome_aluna_row(row: dict, mapa_id_aluna: dict[int, str]) -> str:
     aluna_id = row.get("aluna_id")
     if pd.notna(aluna_id):
@@ -640,6 +675,66 @@ def obter_opcoes_mes_ano(serie_datas: pd.Series) -> list[str]:
     if dt.isna().any():
         opcoes.append("Sem data")
     return opcoes
+
+
+def renderizar_pizza_matplotlib(
+    labels: list[str],
+    valores: list[float],
+    titulo: str,
+    cores: list[str] | None = None,
+    donut: bool = True,
+) -> None:
+    dados = [(lbl, float(v)) for lbl, v in zip(labels, valores) if float(v) > 0]
+    if not dados:
+        st.info("Sem valores positivos para montar o gráfico.")
+        return
+
+    # Agrupa excesso em "Outros" para manter leitura limpa se houver muitas fatias
+    if len(dados) > 7:
+        dados_ord = sorted(dados, key=lambda x: x[1], reverse=True)
+        top = dados_ord[:6]
+        outros_val = sum(v for _, v in dados_ord[6:])
+        if outros_val > 0:
+            top.append(("Outros", outros_val))
+        dados = top
+
+    lbls = [d[0] for d in dados]
+    vals = [d[1] for d in dados]
+    palette = cores or PALETA_PIZZA
+    cols = [palette[i % len(palette)] for i in range(len(vals))]
+
+    fig, ax = plt.subplots(figsize=(5.6, 3.8))
+    fig.patch.set_facecolor("none")
+    ax.set_facecolor("none")
+
+    wedges, _, autotexts = ax.pie(
+        vals,
+        labels=None,
+        autopct="%1.1f%%",
+        startangle=140,
+        colors=cols,
+        pctdistance=0.76 if donut else 0.65,
+        wedgeprops={"width": 0.44, "edgecolor": "white", "linewidth": 1.5}
+        if donut
+        else {"edgecolor": "white", "linewidth": 1.5},
+    )
+    for t in autotexts:
+        t.set_color("#111827")
+        t.set_fontsize(8.5)
+        t.set_fontweight("bold")
+
+    ax.set_title(titulo, fontsize=11, fontweight="bold", pad=10)
+    ax.legend(
+        wedges,
+        [f"{l} ({formatar_moeda(v)})" for l, v in zip(lbls, vals)],
+        loc="center left",
+        bbox_to_anchor=(1.02, 0.5),
+        frameon=False,
+        fontsize=8.5,
+    )
+    plt.tight_layout()
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
 
 
 def conciliar_extrato(
@@ -809,6 +904,7 @@ def renderizar_painel_resumo(
         .replace("", "OUTROS")
     )
 
+    # Linha 1: Período e Origem
     c_modo, c_det1, c_det2, c_orig = st.columns([1.3, 1.2, 1.2, 1.1])
     with c_modo:
         modo_periodo = st.selectbox(
@@ -890,20 +986,66 @@ def renderizar_painel_resumo(
         origens_res = ["Todos"] + sorted([o for o in df_base["_origem"].unique() if o])
         origem_res = st.selectbox("Origem", origens_res, key="resumo_origem")
 
-    busca_res = (
-        st.text_input(
-            "Filtrar painel por aluna / categoria / descrição",
-            placeholder="Ex.: Mensalidade, Helena, Outro...",
-            key="resumo_busca",
+    # Linha 2: Escolha de filtrar por Aluna / Categoria com sugestão ao digitar
+    f_modo, f_alvo, f_texto = st.columns([1.0, 1.8, 1.4])
+    with f_modo:
+        foco_filtro = st.selectbox(
+            "Filtrar por",
+            ["Todos", "Aluna", "Categoria"],
+            key="resumo_foco_filtro",
         )
-        .strip()
-        .lower()
+
+    lista_alunas_base = sorted(
+        set(mapa_id_aluna.values())
+        | set(normalizar_aluna_serie(df_base["aluna"], fallback="Outro").unique())
     )
+    lista_cats_base = sorted(
+        set(mapa_id_cat.values())
+        | set(df_base["categoria_resolvida"].dropna().astype(str).str.strip().unique())
+    )
+
+    with f_alvo:
+        aluna_sel = None
+        cat_sel = None
+        if foco_filtro == "Aluna":
+            aluna_sel = select_pesquisavel_opcional(
+                "Escolha ou digite o nome da aluna",
+                lista_alunas_base,
+                key_select="resumo_aluna_select",
+                placeholder="Comece a digitar o nome da aluna...",
+            )
+        elif foco_filtro == "Categoria":
+            cat_sel = select_pesquisavel_opcional(
+                "Escolha ou digite a categoria",
+                lista_cats_base,
+                key_select="resumo_cat_select",
+                placeholder="Comece a digitar a categoria...",
+            )
+        else:
+            st.caption("Mostrando alunas e categorias juntas")
+
+    with f_texto:
+        busca_res = (
+            st.text_input(
+                "Busca livre (descrição / extra)",
+                placeholder="Ex.: PIX, espetáculo...",
+                key="resumo_busca",
+            )
+            .strip()
+            .lower()
+        )
 
     if origem_res != "Todos":
         df_filtrado = df_filtrado[df_filtrado["_origem"] == origem_res].copy()
         if not df_anterior.empty:
             df_anterior = df_anterior[df_anterior["_origem"] == origem_res].copy()
+
+    if foco_filtro == "Aluna" and aluna_sel:
+        df_filtrado = df_filtrado[
+            normalizar_aluna_serie(df_filtrado["aluna"], fallback="Outro") == aluna_sel
+        ].copy()
+    elif foco_filtro == "Categoria" and cat_sel:
+        df_filtrado = df_filtrado[df_filtrado["categoria_resolvida"] == cat_sel].copy()
 
     if busca_res:
         alvo = (
@@ -931,7 +1073,15 @@ def renderizar_painel_resumo(
         sinal = "+" if diff_saldo >= 0 else ""
         delta_saldo_txt = f"{sinal}{formatar_moeda(diff_saldo)} vs ant."
 
-    st.caption(f"Recorte ativo: **{rotulo_periodo}** | Base total: {total_lanc_base} lançamentos")
+    extra_foco = ""
+    if foco_filtro == "Aluna" and aluna_sel:
+        extra_foco = f" | Aluna: **{aluna_sel}**"
+    elif foco_filtro == "Categoria" and cat_sel:
+        extra_foco = f" | Categoria: **{cat_sel}**"
+
+    st.caption(
+        f"Recorte ativo: **{rotulo_periodo}**{extra_foco} | Base total: {total_lanc_base} lançamentos"
+    )
 
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Alunas", total_alunas)
@@ -961,43 +1111,40 @@ def renderizar_painel_resumo(
 
     st.caption(f"Ticket médio de entrada no recorte: **{formatar_moeda(ticket_ent)}**")
 
-    g1, g2 = st.columns(2)
+    # Gráficos tipo pizza / rosca com cores distintas
+    g1, g2, g3 = st.columns(3)
     with g1:
-        st.markdown("#### Evolução: Entradas vs. Saídas")
-        df_graf = df_filtrado.dropna(subset=["_dt"]).copy()
-        if not df_graf.empty:
-            if modo_periodo == "Todo o período":
-                df_graf["_periodo"] = df_graf["_dt"].dt.to_period("M").astype(str)
-            else:
-                df_graf["_periodo"] = df_graf["_dt"].dt.strftime("%d/%m")
-            piv = df_graf.pivot_table(
-                index="_periodo",
-                columns="_tipo",
-                values="_val",
-                aggfunc="sum",
-                fill_value=0.0,
-            )
-            for col_t in ("ENTRADA", "SAIDA"):
-                if col_t not in piv.columns:
-                    piv[col_t] = 0.0
-            st.bar_chart(piv[["ENTRADA", "SAIDA"]], use_container_width=True)
-        else:
-            st.info("Sem datas válidas para plotar evolução.")
+        renderizar_pizza_matplotlib(
+            labels=["Entradas", "Saídas"],
+            valores=[entradas, saidas],
+            titulo="Entradas vs. Saídas",
+            cores=["#22c55e", "#ef4444"],
+            donut=True,
+        )
 
     with g2:
-        st.markdown("#### Formas de pagamento (recorte)")
-        piv_forma = df_filtrado.pivot_table(
-            index="_forma",
-            columns="_tipo",
-            values="_val",
-            aggfunc="sum",
-            fill_value=0.0,
+        df_e_pizza = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
+        grp_e = df_e_pizza.groupby("categoria_resolvida")["_val"].sum()
+        renderizar_pizza_matplotlib(
+            labels=list(grp_e.index),
+            valores=list(grp_e.values),
+            titulo="Entradas por categoria",
+            cores=["#16a34a", "#0ea5e9", "#f59e0b", "#8b5cf6", "#ec4899", "#14b8a6", "#64748b"],
+            donut=False,
         )
-        if not piv_forma.empty:
-            st.bar_chart(piv_forma, use_container_width=True)
-        else:
-            st.info("Sem dados por forma de pagamento.")
 
+    with g3:
+        df_s_pizza = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
+        grp_s = df_s_pizza.groupby("categoria_resolvida")["_val"].sum()
+        renderizar_pizza_matplotlib(
+            labels=list(grp_s.index),
+            valores=list(grp_s.values),
+            titulo="Saídas por categoria",
+            cores=["#dc2626", "#f97316", "#eab308", "#a855f7", "#06b6d4", "#6366f1", "#78716c"],
+            donut=False,
+        )
+
+    # Resumo detalhado de Entradas e Saídas por categoria
     e_col, s_col = st.columns(2)
     with e_col:
         st.markdown("#### Resumo de Entradas por categoria")
