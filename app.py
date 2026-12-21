@@ -99,32 +99,139 @@ def main() -> None:
         st.error(f"Erro ao consultar o Supabase: {exc}")
         st.stop()
 
+    mapa_id_aluna: dict[int, str] = {}
+    if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
+        for _, row in df_alunas.iterrows():
+            if pd.notna(row.get("id")):
+                mapa_id_aluna[int(row["id"])] = str(row.get("nome", "")).strip()
+
+    mapa_id_cat: dict[int, str] = {}
+    if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
+        for _, row in df_categorias.iterrows():
+            if pd.notna(row.get("id")):
+                mapa_id_cat[int(row["id"])] = str(row.get("nome", "")).strip()
+
     if pagina == "Resumo":
         st.subheader("Resumo Geral")
         total_lanc = len(df_lancamentos)
         total_alunas = len(df_alunas)
         total_cats = len(df_categorias)
 
-        valor_total = 0.0
-        if not df_lancamentos.empty:
-            for col in ("valor", "amount", "valor_pago", "total"):
-                if col in df_lancamentos.columns:
-                    serie = pd.to_numeric(df_lancamentos[col], errors="coerce").fillna(0.0)
-                    valor_total = float(serie.sum())
-                    break
+        entradas = 0.0
+        saidas = 0.0
+        if not df_lancamentos.empty and "valor" in df_lancamentos.columns:
+            valores = pd.to_numeric(df_lancamentos["valor"], errors="coerce").fillna(0.0)
+            if "tipo" in df_lancamentos.columns:
+                tipos = df_lancamentos["tipo"].astype(str).str.upper().str.strip()
+                entradas = float(valores[tipos == "ENTRADA"].sum())
+                saidas = float(valores[tipos == "SAIDA"].sum())
+            else:
+                entradas = float(valores.sum())
 
-        c1, c2, c3, c4 = st.columns(4)
+        saldo = entradas - saidas
+
+        c1, c2, c3, c4, c5 = st.columns(5)
         c1.metric("Alunas", total_alunas)
         c2.metric("Categorias", total_cats)
-        c3.metric("Lançamentos", total_lanc)
-        c4.metric("Soma (referência)", formatar_moeda(valor_total))
+        c3.metric("Entradas", formatar_moeda(entradas))
+        c4.metric("Saídas", formatar_moeda(saidas))
+        c5.metric("Saldo", formatar_moeda(saldo))
 
+        st.caption(f"Total de lançamentos registados: {total_lanc}")
         st.markdown("### Últimos lançamentos")
         st.dataframe(formatar_df_br(df_lancamentos.tail(25)), use_container_width=True)
 
     elif pagina == "Lançamentos":
         st.subheader("Lançamentos")
-        st.dataframe(formatar_df_br(df_lancamentos), use_container_width=True)
+
+        df_view = df_lancamentos.copy()
+        if not df_view.empty:
+            if "aluna_id" in df_view.columns:
+                ids_a = pd.to_numeric(df_view["aluna_id"], errors="coerce")
+                nomes_a = ids_a.map(mapa_id_aluna).fillna("")
+                if "aluna_nome_outros" in df_view.columns:
+                    outros_a = df_view["aluna_nome_outros"].fillna("").astype(str).str.strip()
+                    nomes_a = nomes_a.where(nomes_a != "", outros_a)
+                df_view.insert(0, "aluna", nomes_a.where(nomes_a != "", "—"))
+
+            if "categoria_id" in df_view.columns:
+                ids_c = pd.to_numeric(df_view["categoria_id"], errors="coerce")
+                nomes_c = ids_c.map(mapa_id_cat).fillna("")
+                if "categoria_nome_outros" in df_view.columns:
+                    outros_c = df_view["categoria_nome_outros"].fillna("").astype(str).str.strip()
+                    nomes_c = nomes_c.where(nomes_c != "", outros_c)
+                df_view.insert(1, "categoria", nomes_c.where(nomes_c != "", "—"))
+
+            f1, f2, f3, f4 = st.columns(4)
+            with f1:
+                tipos_disp = ["Todos"] + (
+                    sorted(df_view["tipo"].dropna().astype(str).str.upper().unique().tolist())
+                    if "tipo" in df_view.columns
+                    else []
+                )
+                filtro_tipo = st.selectbox("Tipo", tipos_disp, key="filtro_lanc_tipo")
+
+            with f2:
+                origens_disp = ["Todos"] + (
+                    sorted(df_view["origem"].dropna().astype(str).str.upper().unique().tolist())
+                    if "origem" in df_view.columns
+                    else []
+                )
+                filtro_origem = st.selectbox("Origem", origens_disp, key="filtro_lanc_origem")
+
+            with f3:
+                meses_disp = ["Todos"]
+                dt_serie = (
+                    pd.to_datetime(df_view["data"], errors="coerce")
+                    if "data" in df_view.columns
+                    else pd.Series(dtype="datetime64[ns]")
+                )
+                if not dt_serie.empty and dt_serie.notna().any():
+                    meses_disp += sorted(
+                        dt_serie.dropna().dt.strftime("%m/%Y").unique().tolist(),
+                        reverse=True,
+                    )
+                filtro_mes = st.selectbox("Mês/Ano", meses_disp, key="filtro_lanc_mes")
+
+            with f4:
+                busca_txt = (
+                    st.text_input("Buscar (nome / descrição)", key="filtro_lanc_busca")
+                    .strip()
+                    .lower()
+                )
+
+            if filtro_tipo != "Todos" and "tipo" in df_view.columns:
+                df_view = df_view[df_view["tipo"].astype(str).str.upper() == filtro_tipo]
+            if filtro_origem != "Todos" and "origem" in df_view.columns:
+                df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
+            if filtro_mes != "Todos" and "data" in df_view.columns:
+                dt_f = pd.to_datetime(df_view["data"], errors="coerce")
+                df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
+            if busca_txt:
+                cols_busca = [c for c in ("aluna", "categoria", "descricao") if c in df_view.columns]
+                if cols_busca:
+                    mask_b = pd.Series(False, index=df_view.index)
+                    for c in cols_busca:
+                        mask_b = mask_b | df_view[c].fillna("").astype(str).str.lower().str.contains(
+                            busca_txt, regex=False
+                        )
+                    df_view = df_view[mask_b]
+
+            if "valor" in df_view.columns:
+                vals = pd.to_numeric(df_view["valor"], errors="coerce").fillna(0.0)
+                tipos_v = (
+                    df_view["tipo"].astype(str).str.upper()
+                    if "tipo" in df_view.columns
+                    else pd.Series("", index=df_view.index)
+                )
+                e_f = float(vals[tipos_v == "ENTRADA"].sum())
+                s_f = float(vals[tipos_v == "SAIDA"].sum())
+                m1, m2, m3 = st.columns(3)
+                m1.metric("Entradas (filtro)", formatar_moeda(e_f))
+                m2.metric("Saídas (filtro)", formatar_moeda(s_f))
+                m3.metric("Saldo (filtro)", formatar_moeda(e_f - s_f))
+
+        st.dataframe(formatar_df_br(df_view), use_container_width=True)
 
         nomes_alunas: list[str] = []
         mapa_aluna_id: dict[str, int] = {}
