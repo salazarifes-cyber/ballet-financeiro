@@ -5,3 +5,4 @@ numpy
 openpyxl
 python-calamine
 xlrd
+matplotlib
