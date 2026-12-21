@@ -264,6 +264,8 @@ def main() -> None:
                     if "id" in df_categorias.columns and pd.notna(row.get("id")):
                         mapa_cat_id[rotulo] = int(row["id"])
 
+        formas_pgto = ["PIX", "DINHEIRO", "CARTAO_CREDITO", "CARTAO_DEBITO", "BOLETO", "TRANSFERENCIA", "OUTROS"]
+
         with st.expander("Novo lançamento", expanded=True):
             aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
                 label="Nome / Aluna",
@@ -281,11 +283,13 @@ def main() -> None:
                 placeholder_outros="Digite a categoria (Outros)",
             )
 
-            col_t, col_o = st.columns(2)
+            col_t, col_o, col_p = st.columns(3)
             with col_t:
                 tipo_lanc = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
             with col_o:
                 origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"])
+            with col_p:
+                forma_pgto = st.selectbox("Forma de pagamento", formas_pgto)
 
             descricao = st.text_input("Descrição")
             valor = st.number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f")
@@ -300,6 +304,7 @@ def main() -> None:
                     "data": data_ref.strftime("%Y-%m-%d"),
                     "tipo": tipo_lanc,
                     "origem": origem_lanc,
+                    "forma_pagamento": forma_pgto,
                     "valor": float(valor),
                 }
                 if descricao.strip():
@@ -367,7 +372,7 @@ def main() -> None:
                     except Exception:
                         data_atual = pd.Timestamp.today().date()
 
-                    col_e1, col_e2 = st.columns(2)
+                    col_e1, col_e2, col_e3 = st.columns(3)
                     with col_e1:
                         tipos_e = ["ENTRADA", "SAIDA"]
                         tipo_atual = str(atual.get("tipo", "ENTRADA")).upper()
@@ -379,6 +384,12 @@ def main() -> None:
                         idx_o = origens_e.index(origem_atual) if origem_atual in origens_e else 0
                         nova_origem = st.selectbox(
                             "Origem", origens_e, index=idx_o, key="edit_lanc_origem"
+                        )
+                    with col_e3:
+                        forma_atual = str(atual.get("forma_pagamento", "PIX")).upper()
+                        idx_p = formas_pgto.index(forma_atual) if forma_atual in formas_pgto else 0
+                        nova_forma = st.selectbox(
+                            "Forma de pagamento", formas_pgto, index=idx_p, key="edit_lanc_forma"
                         )
 
                     nova_desc = st.text_input(
@@ -412,6 +423,7 @@ def main() -> None:
                                 "data": nova_data.strftime("%Y-%m-%d"),
                                 "tipo": novo_tipo,
                                 "origem": nova_origem,
+                                "forma_pagamento": nova_forma,
                                 "valor": float(novo_valor),
                                 "descricao": nova_desc.strip() or None,
                             }
