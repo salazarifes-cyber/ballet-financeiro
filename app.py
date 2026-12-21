@@ -1,4 +1,5 @@
 import io
+import re
 import urllib.parse
 from datetime import datetime, timezone
 import numpy as np
@@ -7,12 +8,26 @@ import streamlit as st
 from supabase import Client, create_client
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
+SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 
 st.set_page_config(
     page_title="Financeiro Ballet",
     page_icon="🩰",
     layout="wide",
 )
+
+
+def validar_senha_regra(senha: str) -> tuple[bool, str]:
+    s = senha or ""
+    if len(s) < 6:
+        return False, "A senha deve ter pelo menos 6 caracteres (ex.: 12345a)."
+    if not re.search(r"\d", s):
+        return False, "A senha precisa conter números."
+    if not re.search(r"[^\d\s]", s):
+        return False, "A senha precisa conter pelo menos um caractere não numérico (ex.: letra ou símbolo)."
+    if not SENHA_REGEX.match(s):
+        return False, "A senha não pode conter espaços."
+    return True, ""
 
 
 def get_supabase_config() -> tuple[str, str]:
@@ -45,10 +60,29 @@ def get_supabase_authed() -> Client:
                 sb.auth.set_session(access_token, refresh_token)
             except Exception as exc:
                 st.warning(f"Sessão expirada ou inválida; faça login novamente. ({exc})")
-                for k in ("sb_auth_session", "sb_user_email", "sb_user_id"):
+                for k in ("sb_auth_session", "sb_user_email", "sb_user_id", "precisa_trocar_senha"):
                     st.session_state.pop(k, None)
                 st.rerun()
     return sb
+
+
+def verificar_precisa_trocar_senha(sb: Client, email: str, user_meta: dict | None) -> bool:
+    if isinstance(user_meta, dict) and user_meta.get("precisa_trocar_senha") is True:
+        return True
+    try:
+        resp = (
+            sb.table("solicitacoes_acesso")
+            .select("precisa_trocar_senha,status")
+            .eq("email", email.strip().lower())
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        if rows:
+            return bool(rows[0].get("precisa_trocar_senha", False))
+    except Exception:
+        pass
+    return False
 
 
 def fazer_login(email: str, senha: str) -> tuple[bool, str]:
@@ -60,12 +94,20 @@ def fazer_login(email: str, senha: str) -> tuple[bool, str]:
         if not session or not user:
             return False, "Não foi possível iniciar sessão. Verifique e-mail e senha."
 
+        email_norm = (getattr(user, "email", None) or email.strip()).lower()
+        user_meta = getattr(user, "user_metadata", None) or {}
+
         st.session_state["sb_auth_session"] = {
             "access_token": session.access_token,
             "refresh_token": session.refresh_token,
         }
-        st.session_state["sb_user_email"] = (getattr(user, "email", None) or email.strip()).lower()
+        st.session_state["sb_user_email"] = email_norm
         st.session_state["sb_user_id"] = getattr(user, "id", "")
+
+        sb_auth = get_supabase_authed()
+        st.session_state["precisa_trocar_senha"] = verificar_precisa_trocar_senha(
+            sb_auth, email_norm, user_meta
+        )
         return True, "Login realizado."
     except Exception as exc:
         return False, f"Falha no login: {exc}"
@@ -77,9 +119,61 @@ def sair_sessao() -> None:
         sb.auth.sign_out()
     except Exception:
         pass
-    for chave in ("sb_auth_session", "sb_user_email", "sb_user_id"):
+    for chave in ("sb_auth_session", "sb_user_email", "sb_user_id", "precisa_trocar_senha"):
         st.session_state.pop(chave, None)
     st.rerun()
+
+
+def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
+    st.title("🩰 Controle Financeiro — Escola de Balé")
+    st.subheader("Troca de senha obrigatória (primeiro acesso)")
+    st.warning(
+        "Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema."
+    )
+    st.caption(
+        "Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 caractere não numérico (sem espaços)."
+    )
+
+    with st.form("form_trocar_senha_primeiro_acesso"):
+        nova_senha = st.text_input("Nova senha", type="password")
+        confirmar_senha = st.text_input("Confirmar nova senha", type="password")
+        col1, col2 = st.columns([1, 1])
+        salvar = col1.form_submit_button("Salvar nova senha", type="primary")
+        sair = col2.form_submit_button("Sair")
+
+    if sair:
+        sair_sessao()
+
+    if salvar:
+        if nova_senha != confirmar_senha:
+            st.error("As senhas não conferem.")
+            return
+        ok, msg = validar_senha_regra(nova_senha)
+        if not ok:
+            st.error(msg)
+            return
+
+        try:
+            sb.auth.update_user(
+                {
+                    "password": nova_senha,
+                    "data": {"precisa_trocar_senha": False},
+                }
+            )
+            try:
+                sb.table("solicitacoes_acesso").update(
+                    {"precisa_trocar_senha": False}
+                ).eq("email", email_usuario.lower()).execute()
+            except Exception:
+                pass
+            st.session_state["precisa_trocar_senha"] = False
+            st.success("Senha atualizada com sucesso!")
+            st.rerun()
+        except Exception as exc:
+            st.error(
+                f"Falha ao atualizar senha no Supabase Auth: {exc}. "
+                "Confira a política de senha em Authentication -> Providers -> Email."
+            )
 
 
 def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> str:
@@ -101,7 +195,7 @@ def tela_login() -> None:
 
     with tab_login:
         st.subheader("Acesso de Operadores")
-        st.caption("Entre com o e-mail e a senha aprovados pelo administrador.")
+        st.caption("Entre com o e-mail e a senha inicial/aprovada pelo administrador.")
 
         with st.form("form_login_supabase"):
             email = st.text_input("E-mail", placeholder="operador@escoladebale.com.br")
@@ -121,7 +215,8 @@ def tela_login() -> None:
     with tab_solicitar:
         st.subheader("Pedido de cadastro / aprovação")
         st.caption(
-            f"O pedido fica registado como PENDENTE e deve ser aprovado por {ADMIN_EMAIL}."
+            f"O pedido fica registado como PENDENTE e deve ser aprovado por {ADMIN_EMAIL}. "
+            "Após a aprovação, você receberá/usará uma senha inicial e precisará trocá-la no 1º login."
         )
 
         with st.form("form_solicitar_acesso"):
@@ -146,6 +241,7 @@ def tela_login() -> None:
                         "email": email_clean,
                         "motivo": motivo_clean or None,
                         "status": "PENDENTE",
+                        "precisa_trocar_senha": True,
                     }
                 ).execute()
                 st.success(
@@ -452,11 +548,15 @@ def main() -> None:
             tela_login()
             return
 
-        st.title("🩰 Controle Financeiro — Escola de Balé")
-
         sb = get_supabase_authed()
         usuario_atual = str(st.session_state.get("sb_user_email") or "Operador").strip().lower()
         eh_admin = usuario_atual == ADMIN_EMAIL
+
+        if st.session_state.get("precisa_trocar_senha") is True:
+            tela_troca_senha_obrigatoria(sb, usuario_atual)
+            return
+
+        st.title("🩰 Controle Financeiro — Escola de Balé")
 
         if "lanc_form_seq" not in st.session_state:
             st.session_state["lanc_form_seq"] = 0
@@ -501,13 +601,20 @@ def main() -> None:
 
         if pagina == "Aprovações" and eh_admin:
             st.subheader("Aprovações de acesso")
-            st.caption(f"Pedidos enviados para aprovação de {ADMIN_EMAIL}.")
+            st.caption(
+                f"Pedidos enviados para aprovação de {ADMIN_EMAIL}. "
+                "Ao aprovar, crie o usuário em Supabase Auth com uma senha inicial (ex.: 12345a) e marque 'precisa_trocar_senha' como true."
+            )
             df_solic = carregar_tabela(sb, "solicitacoes_acesso", opcional=True)
             if df_solic.empty:
                 st.info("Nenhuma solicitação registada.")
             else:
                 st.dataframe(formatar_df_br(df_solic), use_container_width=True)
-                pendentes = df_solic[df_solic["status"] == "PENDENTE"] if "status" in df_solic.columns else pd.DataFrame()
+                pendentes = (
+                    df_solic[df_solic["status"] == "PENDENTE"]
+                    if "status" in df_solic.columns
+                    else pd.DataFrame()
+                )
                 for _, req in pendentes.iterrows():
                     req_id = int(req["id"])
                     col_a, col_b, col_c = st.columns([4, 1, 1])
@@ -516,11 +623,14 @@ def main() -> None:
                         sb.table("solicitacoes_acesso").update(
                             {
                                 "status": "APROVADO",
+                                "precisa_trocar_senha": True,
                                 "decidido_em": datetime.now(timezone.utc).isoformat(),
                                 "decidido_por": usuario_atual,
                             }
                         ).eq("id", req_id).execute()
-                        st.success(f"Aprovado: {req.get('email')}. Crie/confirme o usuário em Supabase Auth.")
+                        st.success(
+                            f"Aprovado: {req.get('email')}. Crie a senha inicial no Supabase Auth."
+                        )
                         st.rerun()
                     if col_c.button("Negar", key=f"negar_{req_id}"):
                         sb.table("solicitacoes_acesso").update(
