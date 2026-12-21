@@ -17,6 +17,13 @@ ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
+COLUNAS_OCULTAS_TELA = {
+    "responsavel_aluna",
+    "aluna_id",
+    "categoria_id",
+    "aluna_nome_outros",
+    "categoria_nome_outros",
+}
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -390,12 +397,17 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
+def formatar_df_br(
+    df: pd.DataFrame,
+    ocultar_colunas: set[str] | None = None,
+    formatar_moeda_cols: bool = True,
+) -> pd.DataFrame:
     if df.empty:
         return df
     out = df.copy()
     if "aluna" in out.columns:
         out["aluna"] = normalizar_aluna_serie(out["aluna"], fallback="Outro")
+
     for col in out.columns:
         col_low = col.lower()
         if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
@@ -408,6 +420,17 @@ def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
+        elif formatar_moeda_cols and (col_low == "valor" or col_low.startswith("valor_")):
+            nums = pd.to_numeric(out[col], errors="coerce")
+            mask = nums.notna()
+            if mask.any():
+                out[col] = out[col].astype(object)
+                out.loc[mask, col] = nums.loc[mask].map(formatar_moeda)
+
+    if ocultar_colunas:
+        cols_drop = [c for c in out.columns if c in ocultar_colunas]
+        if cols_drop:
+            out = out.drop(columns=cols_drop)
     return out
 
 
@@ -632,7 +655,7 @@ def conciliar_extrato(
                 {
                     "status": "CONCILIADO",
                     "id_sistema": s_row.get("id"),
-                    "aluna_sistema": s_aluna,
+                    "aluna": s_aluna,
                     "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
                     "data_extrato": e_match["_dt"].strftime("%d/%m/%Y")
                     if pd.notna(e_match["_dt"])
@@ -650,7 +673,7 @@ def conciliar_extrato(
                 {
                     "status": "SO_NO_SISTEMA",
                     "id_sistema": s_row.get("id"),
-                    "aluna_sistema": s_aluna,
+                    "aluna": s_aluna,
                     "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
                     "data_extrato": "",
                     "diff_dias": np.nan,
@@ -670,7 +693,7 @@ def conciliar_extrato(
             {
                 "status": "SO_NO_EXTRATO",
                 "id_sistema": np.nan,
-                "aluna_sistema": "Outro",
+                "aluna": "Outro",
                 "data_sistema": "",
                 "data_extrato": e_dt.strftime("%d/%m/%Y") if pd.notna(e_dt) else "",
                 "diff_dias": np.nan,
@@ -818,11 +841,19 @@ def main() -> None:
             st.markdown("### Últimos lançamentos")
             df_resumo = df_lancamentos.tail(25).copy()
             if not df_resumo.empty:
-                df_resumo["aluna"] = [
+                nomes_res = [
                     resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
                     for _, r in df_resumo.iterrows()
                 ]
-            st.dataframe(formatar_df_br(df_resumo), use_container_width=True)
+                if "aluna" in df_resumo.columns:
+                    df_resumo["aluna"] = nomes_res
+                else:
+                    df_resumo.insert(1, "aluna", nomes_res)
+            st.dataframe(
+                formatar_df_br(df_resumo, ocultar_colunas=COLUNAS_OCULTAS_TELA),
+                use_container_width=True,
+                hide_index=True,
+            )
 
         elif pagina == "Lançamentos":
             st.subheader("Lançamentos")
@@ -945,7 +976,11 @@ def main() -> None:
                     m2.metric("Saídas (filtro)", formatar_moeda(s_f))
                     m3.metric("Saldo (filtro)", formatar_moeda(e_f - s_f))
 
-            st.dataframe(formatar_df_br(df_view), use_container_width=True)
+            st.dataframe(
+                formatar_df_br(df_view, ocultar_colunas=COLUNAS_OCULTAS_TELA),
+                use_container_width=True,
+                hide_index=True,
+            )
 
             nomes_alunas: list[str] = []
             mapa_aluna_id: dict[str, int] = {}
@@ -1331,11 +1366,11 @@ def main() -> None:
                         if c in df_h.columns
                     ]
                     df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
-                    st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True)
+                    st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True)
 
         elif pagina == "Alunas":
             st.subheader("Alunas")
-            st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
+            st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
 
             with st.expander("Cadastrar aluna"):
                 nome = st.text_input("Nome da aluna")
@@ -1354,7 +1389,7 @@ def main() -> None:
 
         elif pagina == "Categorias":
             st.subheader("Categorias")
-            st.dataframe(formatar_df_br(df_categorias), use_container_width=True)
+            st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
 
             with st.expander("Nova categoria"):
                 nome_cat = st.text_input("Nome da categoria")
@@ -1559,23 +1594,49 @@ def main() -> None:
                                 if filtro_conc == "Todos"
                                 else df_conc_final[df_conc_final["status"] == filtro_conc]
                             )
-                            st.dataframe(df_conc_view, use_container_width=True)
+                            st.dataframe(
+                                formatar_df_br(df_conc_view),
+                                use_container_width=True,
+                                hide_index=True,
+                            )
 
             with tab2:
-                st.dataframe(formatar_df_br(df_lancamentos), use_container_width=True)
+                df_tab2 = df_lancamentos.copy()
+                if not df_tab2.empty:
+                    nomes_t2 = [
+                        resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                        for _, r in df_tab2.iterrows()
+                    ]
+                    if "aluna" in df_tab2.columns:
+                        df_tab2["aluna"] = nomes_t2
+                    else:
+                        df_tab2.insert(1, "aluna", nomes_t2)
+                st.dataframe(
+                    formatar_df_br(df_tab2, ocultar_colunas=COLUNAS_OCULTAS_TELA),
+                    use_container_width=True,
+                    hide_index=True,
+                )
             with tab3:
-                st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
+                st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
             with tab4:
-                st.dataframe(formatar_df_br(df_categorias), use_container_width=True)
+                st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
             with tab5:
-                st.dataframe(formatar_df_br(df_auditoria), use_container_width=True)
+                st.dataframe(formatar_df_br(df_auditoria), use_container_width=True, hide_index=True)
 
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                formatar_df_br(df_lancamentos).to_excel(writer, sheet_name="lancamentos", index=False)
-                formatar_df_br(df_alunas).to_excel(writer, sheet_name="alunas", index=False)
-                formatar_df_br(df_categorias).to_excel(writer, sheet_name="categorias", index=False)
-                formatar_df_br(df_auditoria).to_excel(writer, sheet_name="historico", index=False)
+                formatar_df_br(df_lancamentos, formatar_moeda_cols=False).to_excel(
+                    writer, sheet_name="lancamentos", index=False
+                )
+                formatar_df_br(df_alunas, formatar_moeda_cols=False).to_excel(
+                    writer, sheet_name="alunas", index=False
+                )
+                formatar_df_br(df_categorias, formatar_moeda_cols=False).to_excel(
+                    writer, sheet_name="categorias", index=False
+                )
+                formatar_df_br(df_auditoria, formatar_moeda_cols=False).to_excel(
+                    writer, sheet_name="historico", index=False
+                )
                 if not df_conc_final.empty:
                     df_conc_final.to_excel(writer, sheet_name="conciliacao", index=False)
             buffer.seek(0)
