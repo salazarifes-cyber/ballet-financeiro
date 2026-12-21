@@ -76,10 +76,29 @@ def select_com_busca_e_outros(
     return (escolha or "").strip(), False
 
 
+def resolver_nome_aluna_row(row: dict, mapa_id_aluna: dict[int, str]) -> str:
+    aluna_id = row.get("aluna_id")
+    if pd.notna(aluna_id):
+        try:
+            nome = mapa_id_aluna.get(int(aluna_id), "").strip()
+            if nome:
+                return nome
+        except (ValueError, TypeError):
+            pass
+    outros = str(row.get("aluna_nome_outros", "") or "").strip()
+    if outros:
+        return outros
+    aluna_txt = str(row.get("aluna", "") or "").strip()
+    return aluna_txt if aluna_txt else "Sem aluna"
+
+
 def main() -> None:
     st.title("🩰 Controle Financeiro — Escola de Balé")
 
     sb = get_supabase()
+
+    if "lanc_form_seq" not in st.session_state:
+        st.session_state["lanc_form_seq"] = 0
 
     with st.sidebar:
         st.header("Navegação")
@@ -144,15 +163,18 @@ def main() -> None:
     elif pagina == "Lançamentos":
         st.subheader("Lançamentos")
 
+        if "lanc_feedback" in st.session_state:
+            st.success(st.session_state.pop("lanc_feedback"))
+
         df_view = df_lancamentos.copy()
         if not df_view.empty:
-            if "aluna_id" in df_view.columns:
-                ids_a = pd.to_numeric(df_view["aluna_id"], errors="coerce")
-                nomes_a = ids_a.map(mapa_id_aluna).fillna("")
-                if "aluna_nome_outros" in df_view.columns:
-                    outros_a = df_view["aluna_nome_outros"].fillna("").astype(str).str.strip()
-                    nomes_a = nomes_a.where(nomes_a != "", outros_a)
-                df_view.insert(0, "aluna", nomes_a.where(nomes_a != "", "—"))
+            nomes_resolvidos = [
+                resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna) for _, r in df_view.iterrows()
+            ]
+            if "aluna" in df_view.columns:
+                df_view["aluna"] = nomes_resolvidos
+            else:
+                df_view.insert(0, "aluna", nomes_resolvidos)
 
             if "categoria_id" in df_view.columns:
                 ids_c = pd.to_numeric(df_view["categoria_id"], errors="coerce")
@@ -264,42 +286,56 @@ def main() -> None:
                     if "id" in df_categorias.columns and pd.notna(row.get("id")):
                         mapa_cat_id[rotulo] = int(row["id"])
 
-        formas_pgto = ["PIX", "DINHEIRO", "CARTAO_CREDITO", "CARTAO_DEBITO", "BOLETO", "TRANSFERENCIA", "OUTROS"]
+        formas_pgto = [
+            "PIX",
+            "DINHEIRO",
+            "CARTAO_CREDITO",
+            "CARTAO_DEBITO",
+            "BOLETO",
+            "TRANSFERENCIA",
+            "OUTROS",
+        ]
+
+        seq = st.session_state["lanc_form_seq"]
 
         with st.expander("Novo lançamento", expanded=True):
             aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
                 label="Nome / Aluna",
                 opcoes=nomes_alunas,
-                key_select="lanc_aluna_select",
-                key_outros="lanc_aluna_outros",
+                key_select=f"lanc_aluna_select_{seq}",
+                key_outros=f"lanc_aluna_outros_{seq}",
                 placeholder_outros="Digite o nome (Outros)",
             )
 
             categoria_escolhida, cat_eh_outros = select_com_busca_e_outros(
                 label="Categoria",
                 opcoes=opcoes_categorias,
-                key_select="lanc_cat_select",
-                key_outros="lanc_cat_outros",
+                key_select=f"lanc_cat_select_{seq}",
+                key_outros=f"lanc_cat_outros_{seq}",
                 placeholder_outros="Digite a categoria (Outros)",
             )
 
             col_t, col_o, col_p = st.columns(3)
             with col_t:
-                tipo_lanc = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
+                tipo_lanc = st.selectbox("Tipo", ["ENTRADA", "SAIDA"], key=f"lanc_tipo_{seq}")
             with col_o:
-                origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"])
+                origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
             with col_p:
-                forma_pgto = st.selectbox("Forma de pagamento", formas_pgto)
+                forma_pgto = st.selectbox(
+                    "Forma de pagamento", formas_pgto, key=f"lanc_forma_{seq}"
+                )
 
-            descricao = st.text_input("Descrição")
-            valor = st.number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f")
+            descricao = st.text_input("Descrição", key=f"lanc_desc_{seq}")
+            valor = st.number_input(
+                "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
+            )
 
             try:
-                data_ref = st.date_input("Data", format="DD/MM/YYYY")
+                data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
             except TypeError:
-                data_ref = st.date_input("Data")
+                data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
-            if st.button("Salvar lançamento", type="primary"):
+            if st.button("Salvar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                 payload: dict[str, object] = {
                     "data": data_ref.strftime("%Y-%m-%d"),
                     "tipo": tipo_lanc,
@@ -330,7 +366,10 @@ def main() -> None:
 
                 try:
                     sb.table("lancamentos").insert(payload).execute()
-                    st.success(f"Lançamento salvo ({data_ref.strftime('%d/%m/%Y')}).")
+                    st.session_state["lanc_form_seq"] = seq + 1
+                    st.session_state["lanc_feedback"] = (
+                        f"Lançamento salvo ({data_ref.strftime('%d/%m/%Y')})."
+                    )
                     st.rerun()
                 except Exception as exc:
                     st.error(f"Falha ao inserir: {exc}")
@@ -342,20 +381,19 @@ def main() -> None:
                 for _, row in df_lancamentos.iterrows():
                     if pd.notna(row.get("id")):
                         lid = int(row["id"])
-                        mapa_lanc[lid] = row.to_dict()
+                        row_dict = row.to_dict()
+                        mapa_lanc[lid] = row_dict
                         dt_txt = str(row.get("data", ""))
                         try:
                             dt_txt = pd.to_datetime(dt_txt).strftime("%d/%m/%Y")
                         except Exception:
                             pass
+                        nome_aluna_lbl = resolver_nome_aluna_row(row_dict, mapa_id_aluna)
                         tipo_txt = str(row.get("tipo", ""))
                         val_txt = formatar_moeda(
                             float(pd.to_numeric(row.get("valor", 0), errors="coerce") or 0.0)
                         )
-                        desc_txt = str(row.get("descricao", "") or "").strip()
-                        rotulo = f"#{lid} — {dt_txt} | {tipo_txt} | {val_txt}" + (
-                            f" | {desc_txt}" if desc_txt else ""
-                        )
+                        rotulo = f"#{lid} — {dt_txt} | {nome_aluna_lbl} | {tipo_txt} | {val_txt}"
                         opcoes_ids.append((rotulo, lid))
 
                 if opcoes_ids:
@@ -429,7 +467,9 @@ def main() -> None:
                             }
                             try:
                                 sb.table("lancamentos").update(payload_upd).eq("id", lanc_id).execute()
-                                st.success(f"Lançamento #{lanc_id} atualizado.")
+                                st.session_state["lanc_feedback"] = (
+                                    f"Lançamento #{lanc_id} atualizado."
+                                )
                                 st.rerun()
                             except Exception as exc:
                                 st.error(f"Falha ao atualizar: {exc}")
@@ -444,7 +484,9 @@ def main() -> None:
                             else:
                                 try:
                                     sb.table("lancamentos").delete().eq("id", lanc_id).execute()
-                                    st.success(f"Lançamento #{lanc_id} excluído.")
+                                    st.session_state["lanc_feedback"] = (
+                                        f"Lançamento #{lanc_id} excluído."
+                                    )
                                     st.rerun()
                                 except Exception as exc:
                                     st.error(f"Falha ao excluir: {exc}")
