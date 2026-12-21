@@ -458,6 +458,8 @@ def renderizar_tabela_lancamentos(
             return "background-color: #dcfce7; color: #166534; font-weight: 700;"
         if s == "ERRO":
             return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+        if s in {"LANÇADO", "LANCADO"}:
+            return "background-color: #ffa07a; color: #4a150b; font-weight: 700;"
         return ""
 
     styled = df_fmt.style.map(_estilo_status, subset=["conferencia"])
@@ -1250,7 +1252,7 @@ def main() -> None:
                                 )
                                 idx_s = opts_s.index(status_atual) if status_atual in opts_s else 0
                                 novo_status = st.selectbox(
-                                    "Status (OK = verde / ERRO = vermelho)",
+                                    "Status (OK = verde / ERRO = vermelho / LANÇADO = salmão)",
                                     opts_s,
                                     index=idx_s,
                                     key=f"edit_lanc_status_{lanc_id_busca}",
@@ -1259,6 +1261,13 @@ def main() -> None:
                                     st.markdown(":green[**Status selecionado: OK**]")
                                 elif novo_status == "ERRO":
                                     st.markdown(":red[**Status selecionado: ERRO**]")
+                                elif novo_status in {"LANÇADO", "LANCADO"}:
+                                    st.markdown(
+                                        "<span style='background-color:#ffa07a;color:#4a150b;"
+                                        "padding:2px 8px;border-radius:4px;font-weight:700;'>"
+                                        "Status selecionado: LANÇADO</span>",
+                                        unsafe_allow_html=True,
+                                    )
                             with ca2:
                                 nova_desc_erro = st.text_input(
                                     "Descrição do erro",
