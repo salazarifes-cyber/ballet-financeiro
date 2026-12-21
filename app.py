@@ -24,6 +24,8 @@ COLUNAS_OCULTAS_TELA = {
     "aluna_nome_outros",
     "categoria_nome_outros",
 }
+COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
+OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -432,6 +434,34 @@ def formatar_df_br(
         if cols_drop:
             out = out.drop(columns=cols_drop)
     return out
+
+
+def renderizar_tabela_lancamentos(
+    df: pd.DataFrame,
+    eh_admin: bool,
+    ocultar_extra: set[str] | None = None,
+) -> None:
+    ocultar = set(COLUNAS_OCULTAS_TELA)
+    if ocultar_extra:
+        ocultar |= ocultar_extra
+    if not eh_admin:
+        ocultar |= COLUNAS_ADMIN_LANCAMENTOS
+
+    df_fmt = formatar_df_br(df, ocultar_colunas=ocultar)
+    if df_fmt.empty or not eh_admin or "conferencia" not in df_fmt.columns:
+        st.dataframe(df_fmt, use_container_width=True, hide_index=True)
+        return
+
+    def _estilo_status(val: object) -> str:
+        s = str(val or "").strip().upper()
+        if s == "OK":
+            return "background-color: #dcfce7; color: #166534; font-weight: 700;"
+        if s == "ERRO":
+            return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+        return ""
+
+    styled = df_fmt.style.map(_estilo_status, subset=["conferencia"])
+    st.dataframe(styled, use_container_width=True, hide_index=True)
 
 
 def parse_valor_br(serie: pd.Series) -> pd.Series:
@@ -849,11 +879,7 @@ def main() -> None:
                     df_resumo["aluna"] = nomes_res
                 else:
                     df_resumo.insert(1, "aluna", nomes_res)
-            st.dataframe(
-                formatar_df_br(df_resumo, ocultar_colunas=COLUNAS_OCULTAS_TELA),
-                use_container_width=True,
-                hide_index=True,
-            )
+            renderizar_tabela_lancamentos(df_resumo, eh_admin=eh_admin)
 
         elif pagina == "Lançamentos":
             st.subheader("Lançamentos")
@@ -976,11 +1002,7 @@ def main() -> None:
                     m2.metric("Saídas (filtro)", formatar_moeda(s_f))
                     m3.metric("Saldo (filtro)", formatar_moeda(e_f - s_f))
 
-            st.dataframe(
-                formatar_df_br(df_view, ocultar_colunas=COLUNAS_OCULTAS_TELA),
-                use_container_width=True,
-                hide_index=True,
-            )
+            renderizar_tabela_lancamentos(df_view, eh_admin=eh_admin)
 
             nomes_alunas: list[str] = []
             mapa_aluna_id: dict[str, int] = {}
@@ -1063,6 +1085,7 @@ def main() -> None:
                         "origem": origem_lanc,
                         "forma_pagamento": forma_pgto,
                         "valor": float(valor),
+                        "conferencia": "LANÇADO",
                     }
                     if descricao.strip():
                         payload["descricao"] = descricao.strip()
@@ -1210,6 +1233,39 @@ def main() -> None:
                                 "Data", value=data_atual, key=f"edit_lanc_data_{lanc_id_busca}"
                             )
 
+                        status_atual = str(atual.get("conferencia", "LANÇADO") or "LANÇADO").upper()
+                        desc_erro_atual = str(atual.get("descricao_erro", "") or "")
+                        if desc_erro_atual.lower() in VALORES_INVALIDOS_ALUNA:
+                            desc_erro_atual = ""
+
+                        novo_status = status_atual
+                        nova_desc_erro = desc_erro_atual
+
+                        if eh_admin:
+                            st.markdown("**Controle administrativo (somente admin)**")
+                            ca1, ca2 = st.columns(2)
+                            with ca1:
+                                opts_s = list(
+                                    dict.fromkeys(OPCOES_CONFERENCIA + ([status_atual] if status_atual else []))
+                                )
+                                idx_s = opts_s.index(status_atual) if status_atual in opts_s else 0
+                                novo_status = st.selectbox(
+                                    "Status (OK = verde / ERRO = vermelho)",
+                                    opts_s,
+                                    index=idx_s,
+                                    key=f"edit_lanc_status_{lanc_id_busca}",
+                                )
+                                if novo_status == "OK":
+                                    st.markdown(":green[**Status selecionado: OK**]")
+                                elif novo_status == "ERRO":
+                                    st.markdown(":red[**Status selecionado: ERRO**]")
+                            with ca2:
+                                nova_desc_erro = st.text_input(
+                                    "Descrição do erro",
+                                    value=desc_erro_atual,
+                                    key=f"edit_lanc_desc_erro_{lanc_id_busca}",
+                                )
+
                         b1, b2 = st.columns(2)
                         with b1:
                             if st.button(
@@ -1217,7 +1273,7 @@ def main() -> None:
                                 type="primary",
                                 key=f"btn_atualizar_lanc_{lanc_id_busca}",
                             ):
-                                payload_upd = {
+                                payload_upd: dict[str, object] = {
                                     "data": nova_data.strftime("%Y-%m-%d"),
                                     "tipo": novo_tipo,
                                     "origem": nova_origem,
@@ -1244,6 +1300,16 @@ def main() -> None:
                                     diffs.append(
                                         f"descrição: '{desc_atual.strip()}' -> '{nova_desc.strip()}'"
                                     )
+
+                                if eh_admin:
+                                    payload_upd["conferencia"] = novo_status
+                                    payload_upd["descricao_erro"] = nova_desc_erro.strip() or None
+                                    if status_atual != novo_status:
+                                        diffs.append(f"status: {status_atual} -> {novo_status}")
+                                    if desc_erro_atual.strip() != (nova_desc_erro.strip() or ""):
+                                        diffs.append(
+                                            f"descrição_erro: '{desc_erro_atual.strip()}' -> '{nova_desc_erro.strip()}'"
+                                        )
 
                                 try:
                                     resp_upd = (
@@ -1611,11 +1677,7 @@ def main() -> None:
                         df_tab2["aluna"] = nomes_t2
                     else:
                         df_tab2.insert(1, "aluna", nomes_t2)
-                st.dataframe(
-                    formatar_df_br(df_tab2, ocultar_colunas=COLUNAS_OCULTAS_TELA),
-                    use_container_width=True,
-                    hide_index=True,
-                )
+                renderizar_tabela_lancamentos(df_tab2, eh_admin=eh_admin)
             with tab3:
                 st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
             with tab4:
@@ -1625,9 +1687,10 @@ def main() -> None:
 
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                formatar_df_br(df_lancamentos, formatar_moeda_cols=False).to_excel(
-                    writer, sheet_name="lancamentos", index=False
-                )
+                ocultar_exp = set() if eh_admin else set(COLUNAS_ADMIN_LANCAMENTOS)
+                formatar_df_br(
+                    df_lancamentos, ocultar_colunas=ocultar_exp, formatar_moeda_cols=False
+                ).to_excel(writer, sheet_name="lancamentos", index=False)
                 formatar_df_br(df_alunas, formatar_moeda_cols=False).to_excel(
                     writer, sheet_name="alunas", index=False
                 )
