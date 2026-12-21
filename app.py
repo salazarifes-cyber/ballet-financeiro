@@ -5,6 +5,7 @@ import io
 import json
 import re
 import time
+import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -29,15 +30,15 @@ COLUNAS_OCULTAS_TELA = {
 COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
 PALETA_PIZZA = [
-    "#ff7f50",  # coral / salmão forte
-    "#2e86ab",  # azul petróleo
-    "#f6ae2d",  # amarelo ouro
-    "#55a630",  # verde folha
-    "#9b5de5",  # roxo
-    "#f15bb5",  # rosa
-    "#00bbf9",  # ciano
-    "#e76f51",  # terracota
-    "#6c757d",  # cinza
+    "#ff7f50",
+    "#2e86ab",
+    "#f6ae2d",
+    "#55a630",
+    "#9b5de5",
+    "#f15bb5",
+    "#00bbf9",
+    "#e76f51",
+    "#6c757d",
 ]
 
 st.set_page_config(
@@ -394,6 +395,14 @@ def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataF
         if opcional:
             return pd.DataFrame()
         raise
+
+
+def normalizar_nome_chave(valor: object) -> str:
+    txt = str(valor or "").strip().lower()
+    txt = unicodedata.normalize("NFKD", txt)
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    txt = re.sub(r"\s+", " ", txt)
+    return txt
 
 
 def parse_datas_seguro(serie: pd.Series) -> pd.Series:
@@ -856,6 +865,148 @@ def conciliar_extrato(
     return pd.DataFrame(linhas)
 
 
+def renderizar_comparador_sisdanca(df_alunas_sistema: pd.DataFrame, sb: Client) -> None:
+    st.markdown("### Comparar alunas com o SisDança")
+    st.caption(
+        "Exporte a relação de alunas do SisDança (.csv, .xlsx ou .xls) ou cole os nomes abaixo para "
+        "identificar quem falta cadastrar aqui ou quem está divergente."
+    )
+
+    modo_ext = st.radio(
+        "Fonte dos nomes do SisDança",
+        ["Upload de planilha (.csv / .xlsx / .xls)", "Colar lista de nomes"],
+        horizontal=True,
+        key="sisdanca_modo_fonte",
+    )
+
+    nomes_sisdanca: list[str] = []
+    if modo_ext == "Upload de planilha (.csv / .xlsx / .xls)":
+        arq_sd = st.file_uploader(
+            "Arquivo exportado do SisDança",
+            type=["csv", "xlsx", "xls"],
+            key="upload_alunas_sisdanca",
+        )
+        if arq_sd is not None:
+            try:
+                df_sd = ler_extrato_upload(arq_sd)
+            except Exception as exc:
+                st.error(f"Falha ao ler arquivo do SisDança: {exc}")
+                df_sd = pd.DataFrame()
+            if not df_sd.empty:
+                cols_sd = list(df_sd.columns)
+                sugestao = 0
+                for idx, c in enumerate(cols_sd):
+                    if any(k in str(c).lower() for k in ("nome", "aluna", "aluno")):
+                        sugestao = idx
+                        break
+                col_nome_sd = st.selectbox(
+                    "Coluna com o nome da aluna",
+                    cols_sd,
+                    index=sugestao,
+                    key="sisdanca_col_nome",
+                )
+                nomes_sisdanca = [
+                    normalizar_texto_aluna(v, fallback="")
+                    for v in df_sd[col_nome_sd].tolist()
+                    if normalizar_texto_aluna(v, fallback="")
+                ]
+    else:
+        texto_sd = st.text_area(
+            "Cole um nome por linha",
+            height=140,
+            placeholder="Ana Clara Silva\nBeatriz Souza...",
+            key="texto_alunas_sisdanca",
+        )
+        if texto_sd.strip():
+            nomes_sisdanca = [
+                normalizar_texto_aluna(linha, fallback="")
+                for linha in texto_sd.splitlines()
+                if normalizar_texto_aluna(linha, fallback="")
+            ]
+
+    if not nomes_sisdanca:
+        return
+
+    mapa_sd: dict[str, str] = {}
+    for n in nomes_sisdanca:
+        chave = normalizar_nome_chave(n)
+        if chave and chave not in mapa_sd:
+            mapa_sd[chave] = n
+
+    mapa_app: dict[str, str] = {}
+    if not df_alunas_sistema.empty and "nome" in df_alunas_sistema.columns:
+        for _, r in df_alunas_sistema.iterrows():
+            n = normalizar_texto_aluna(r.get("nome", ""), fallback="")
+            chave = normalizar_nome_chave(n)
+            if chave and chave not in mapa_app:
+                mapa_app[chave] = n
+
+    chaves_sd = set(mapa_sd.keys())
+    chaves_app = set(mapa_app.keys())
+
+    nos_dois = sorted(chaves_sd & chaves_app, key=lambda k: mapa_sd[k])
+    so_sisdanca = sorted(chaves_sd - chaves_app, key=lambda k: mapa_sd[k])
+    so_app = sorted(chaves_app - chaves_sd, key=lambda k: mapa_app[k])
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Nos dois (OK)", len(nos_dois))
+    c2.metric("Só no SisDança (faltam aqui)", len(so_sisdanca))
+    c3.metric("Só neste sistema", len(so_app))
+
+    t_faltam, t_ok, t_extra = st.tabs(
+        [
+            f"Só no SisDança ({len(so_sisdanca)})",
+            f"Nos dois ({len(nos_dois)})",
+            f"Só no sistema ({len(so_app)})",
+        ]
+    )
+
+    with t_faltam:
+        if not so_sisdanca:
+            st.success("Todas as alunas do SisDança já estão cadastradas neste sistema.")
+        else:
+            df_faltam = pd.DataFrame([{"nome_sisdanca": mapa_sd[k]} for k in so_sisdanca])
+            st.dataframe(df_faltam, use_container_width=True, hide_index=True)
+            if st.button(
+                "Importar todas as faltantes para o sistema",
+                type="primary",
+                key="btn_importar_alunas_sisdanca",
+            ):
+                try:
+                    payload = [{"nome": mapa_sd[k], "ativa": True} for k in so_sisdanca]
+                    sb.table("alunas").insert(payload).execute()
+                    st.success(f"{len(payload)} aluna(s) importada(s) com sucesso.")
+                    st.cache_data.clear()
+                    st.rerun()
+                except Exception as exc:
+                    st.error(f"Falha ao importar alunas: {exc}")
+
+    with t_ok:
+        df_ok = pd.DataFrame([{"nome": mapa_sd[k]} for k in nos_dois])
+        st.dataframe(df_ok, use_container_width=True, hide_index=True)
+
+    with t_extra:
+        df_extra = pd.DataFrame([{"nome_sistema": mapa_app[k]} for k in so_app])
+        st.dataframe(df_extra, use_container_width=True, hide_index=True)
+
+    linhas_exp = (
+        [{"status": "NOS_DOIS", "nome": mapa_sd[k]} for k in nos_dois]
+        + [{"status": "SO_NO_SISDANCA", "nome": mapa_sd[k]} for k in so_sisdanca]
+        + [{"status": "SO_NO_SISTEMA", "nome": mapa_app[k]} for k in so_app]
+    )
+    buf_comp = io.BytesIO()
+    with pd.ExcelWriter(buf_comp, engine="openpyxl") as writer:
+        pd.DataFrame(linhas_exp).to_excel(writer, sheet_name="comparacao_alunas", index=False)
+    buf_comp.seek(0)
+    st.download_button(
+        label="Baixar comparação SisDança (.xlsx)",
+        data=buf_comp,
+        file_name="comparacao_alunas_sisdanca.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="dl_comp_sisdanca",
+    )
+
+
 def renderizar_painel_resumo(
     df_lancamentos: pd.DataFrame,
     df_alunas: pd.DataFrame,
@@ -1284,7 +1435,13 @@ def main() -> None:
         if "lanc_form_seq" not in st.session_state:
             st.session_state["lanc_form_seq"] = 0
 
-        menu_paginas = ["Resumo", "Lançamentos", "Alunas", "Categorias", "Conferência"]
+        menu_paginas = [
+            "Resumo",
+            "Lançamentos",
+            "Inserir aluna",
+            "Inserir categoria",
+            "Conferência",
+        ]
         if eh_admin:
             menu_paginas.append("Aprovações")
 
@@ -1419,7 +1576,6 @@ def main() -> None:
 
             seq = st.session_state["lanc_form_seq"]
 
-            # 1. Novo lançamento (primeira coisa)
             with st.expander("Novo lançamento", expanded=True):
                 aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
                     label="Nome / Aluna",
@@ -1517,7 +1673,6 @@ def main() -> None:
                     except Exception as exc:
                         st.error(f"Falha ao inserir: {exc}")
 
-            # 2. Editar ou excluir lançamento
             if not df_lancamentos.empty and "id" in df_lancamentos.columns:
                 with st.expander("Editar ou excluir lançamento (busca por ID)", expanded=False):
                     mapa_lanc: dict[int, dict] = {}
@@ -1770,7 +1925,6 @@ def main() -> None:
                                     except Exception as exc:
                                         st.error(f"Falha ao excluir: {exc}")
 
-            # 3. Histórico de modificações
             with st.expander("Histórico de modificações (buscar por ID ou título)"):
                 if df_auditoria.empty:
                     st.info("Ainda não há registros de auditoria (ou a tabela ainda não foi criada).")
@@ -1823,7 +1977,6 @@ def main() -> None:
                     df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
                     st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True)
 
-            # 4. Busca e tabela de lançamentos por último
             st.markdown("### Buscar lançamentos")
             df_view = df_lancamentos.copy()
             if not df_view.empty:
@@ -1928,11 +2081,10 @@ def main() -> None:
 
             renderizar_tabela_lancamentos(df_view, eh_admin=eh_admin)
 
-        elif pagina == "Alunas":
-            st.subheader("Alunas")
-            st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
+        elif pagina == "Inserir aluna":
+            st.subheader("Inserir aluna")
 
-            with st.expander("Cadastrar aluna"):
+            with st.expander("Cadastrar aluna", expanded=True):
                 nome = st.text_input("Nome da aluna")
                 ativa = st.checkbox("Ativa", value=True)
                 if st.button("Salvar aluna", type="primary"):
@@ -1947,11 +2099,15 @@ def main() -> None:
                         except Exception as exc:
                             st.error(f"Falha ao cadastrar: {exc}")
 
-        elif pagina == "Categorias":
-            st.subheader("Categorias")
-            st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
+            renderizar_comparador_sisdanca(df_alunas=df_alunas, sb=sb)
 
-            with st.expander("Nova categoria"):
+            st.markdown("### Alunas cadastradas")
+            st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
+
+        elif pagina == "Inserir categoria":
+            st.subheader("Inserir categoria")
+
+            with st.expander("Nova categoria", expanded=True):
                 nome_cat = st.text_input("Nome da categoria")
                 tipo_cat = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
                 if st.button("Salvar categoria", type="primary"):
@@ -1967,6 +2123,9 @@ def main() -> None:
                             st.rerun()
                         except Exception as exc:
                             st.error(f"Falha ao salvar: {exc}")
+
+            st.markdown("### Categorias cadastradas")
+            st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
 
         elif pagina == "Conferência":
             st.subheader("Conferência, Conciliação SisBank e Exportação")
