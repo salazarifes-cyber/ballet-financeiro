@@ -269,3 +269,86 @@ def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataF
     try:
         resp = sb.table(tabela).select("*").execute()
         dados = resp.data or []
+        return pd.DataFrame(dados)
+    except Exception:
+        if opcional:
+            return pd.DataFrame()
+        raise
+
+
+def formatar_moeda(valor: float) -> str:
+    return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
+    if df.empty:
+        return df
+    out = df.copy()
+    for col in out.columns:
+        col_low = col.lower()
+        if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
+            parsed = pd.to_datetime(out[col], errors="coerce")
+            mask = parsed.notna()
+            if mask.any():
+                out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
+        elif "data" in col_low:
+            parsed = pd.to_datetime(out[col], errors="coerce")
+            mask = parsed.notna()
+            if mask.any():
+                out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
+    return out
+
+
+def parse_valor_br(serie: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(serie):
+        return pd.to_numeric(serie, errors="coerce").fillna(0.0)
+    limpo = (
+        serie.fillna("")
+        .astype(str)
+        .str.replace("R$", "", regex=False)
+        .str.replace("\u00a0", "", regex=False)
+        .str.strip()
+    )
+    ambos = limpo.str.contains(",", regex=False) & limpo.str.contains(".", regex=False)
+    res = pd.Series(0.0, index=serie.index)
+
+    idx_ambos = limpo[ambos].index
+    if len(idx_ambos) > 0:
+        s_a = limpo.loc[idx_ambos].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+        res.loc[idx_ambos] = pd.to_numeric(s_a, errors="coerce").fillna(0.0)
+
+    rest = ~ambos
+    idx_rest = limpo[rest].index
+    if len(idx_rest) > 0:
+        s_r = limpo.loc[idx_rest].str.replace(",", ".", regex=False)
+        res.loc[idx_rest] = pd.to_numeric(s_r, errors="coerce").fillna(0.0)
+
+    return res
+
+
+def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
+    nome = uploaded_file.name.lower()
+    raw = uploaded_file.getvalue()
+    erros: list[str] = []
+
+    if nome.endswith(".xlsx"):
+        for engine in ("openpyxl", "calamine"):
+            try:
+                return pd.read_excel(io.BytesIO(raw), engine=engine)
+            except Exception as exc:
+                erros.append(f"{engine}: {exc}")
+
+    if nome.endswith(".xls"):
+        for engine in ("xlrd", "calamine", "openpyxl"):
+            try:
+                return pd.read_excel(io.BytesIO(raw), engine=engine)
+            except Exception as exc:
+                erros.append(f"{engine}: {exc}")
+
+        for enc in ("utf-8-sig", "latin1"):
+            try:
+                texto = raw.decode(enc, errors="ignore")
+                if "<table" in texto.lower():
+                    tabelas = pd.read_html(io.StringIO(texto))
+                    if tabelas:
+                        return max(tabelas,
