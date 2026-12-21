@@ -630,7 +630,7 @@ def registrar_auditoria(
 
 
 def obter_opcoes_mes_ano(serie_datas: pd.Series) -> list[str]:
-    dt = pd.to_datetime(serie_datas, errors="coerce")
+    dt = pd.to_datetime(serie_datas, errors="coerce", dayfirst=True)
     chaves = sorted(
         {d.strftime("%m/%Y") for d in dt.dropna()},
         key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
@@ -740,6 +740,328 @@ def conciliar_extrato(
     return pd.DataFrame(linhas)
 
 
+def renderizar_painel_resumo(
+    df_lancamentos: pd.DataFrame,
+    df_alunas: pd.DataFrame,
+    df_categorias: pd.DataFrame,
+    mapa_id_aluna: dict[int, str],
+    mapa_id_cat: dict[int, str],
+    eh_admin: bool,
+) -> None:
+    st.subheader("Resumo Geral")
+
+    total_alunas = len(df_alunas)
+    total_cats = len(df_categorias)
+    total_lanc_base = len(df_lancamentos)
+
+    if df_lancamentos.empty:
+        st.info("Ainda não há lançamentos registados para montar o painel.")
+        return
+
+    df_base = df_lancamentos.copy()
+    nomes_res = [
+        resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna) for _, r in df_base.iterrows()
+    ]
+    if "aluna" in df_base.columns:
+        df_base["aluna"] = nomes_res
+    else:
+        df_base.insert(1, "aluna", nomes_res)
+
+    if "categoria_id" in df_base.columns:
+        ids_c = pd.to_numeric(df_base["categoria_id"], errors="coerce")
+        nomes_c = ids_c.map(mapa_id_cat).fillna("")
+        if "categoria_nome_outros" in df_base.columns:
+            outros_c = df_base["categoria_nome_outros"].fillna("").astype(str).str.strip()
+            nomes_c = nomes_c.where(nomes_c != "", outros_c)
+        if "categoria" in df_base.columns:
+            cat_txt = df_base["categoria"].fillna("").astype(str).str.strip()
+            nomes_c = nomes_c.where(nomes_c != "", cat_txt)
+        df_base["categoria_resolvida"] = nomes_c.where(nomes_c != "", "Outro")
+    elif "categoria" in df_base.columns:
+        df_base["categoria_resolvida"] = (
+            df_base["categoria"].fillna("").astype(str).str.strip().replace("", "Outro")
+        )
+    else:
+        df_base["categoria_resolvida"] = "Outro"
+
+    df_base["_dt"] = pd.to_datetime(df_base.get("data"), errors="coerce", dayfirst=True)
+    df_base["_val"] = pd.to_numeric(df_base.get("valor"), errors="coerce").fillna(0.0)
+    df_base["_tipo"] = (
+        df_base.get("tipo", pd.Series("", index=df_base.index))
+        .fillna("")
+        .astype(str)
+        .str.upper()
+        .str.strip()
+    )
+    df_base["_origem"] = (
+        df_base.get("origem", pd.Series("", index=df_base.index))
+        .fillna("")
+        .astype(str)
+        .str.upper()
+        .str.strip()
+    )
+    df_base["_forma"] = (
+        df_base.get("forma_pagamento", pd.Series("OUTROS", index=df_base.index))
+        .fillna("OUTROS")
+        .astype(str)
+        .str.upper()
+        .str.strip()
+        .replace("", "OUTROS")
+    )
+
+    c_modo, c_det1, c_det2, c_orig = st.columns([1.3, 1.2, 1.2, 1.1])
+    with c_modo:
+        modo_periodo = st.selectbox(
+            "Modo do resumo",
+            ["Mês/Ano", "Período personalizado", "Últimos 30 dias", "Todo o período"],
+            key="resumo_modo_periodo",
+        )
+
+    meses_disp = obter_opcoes_mes_ano(df_base["data"]) if "data" in df_base.columns else ["Todos"]
+    meses_reais = [m for m in meses_disp if m not in ("Todos", "Sem data")]
+    df_filtrado = df_base.copy()
+    df_anterior = pd.DataFrame()
+    rotulo_periodo = "Todo o período"
+
+    datas_validas = df_base["_dt"].dropna()
+    data_min_base = datas_validas.min().date() if not datas_validas.empty else pd.Timestamp.today().date()
+    data_max_base = datas_validas.max().date() if not datas_validas.empty else pd.Timestamp.today().date()
+
+    with c_det1:
+        if modo_periodo == "Mês/Ano":
+            opcoes_mes_res = meses_reais if meses_reais else ["Todos"]
+            mes_sel = st.selectbox("Mês/Ano", opcoes_mes_res, key="resumo_mes_ano")
+            if mes_sel != "Todos":
+                rotulo_periodo = f"Mês {mes_sel}"
+                df_filtrado = df_base[df_base["_dt"].dt.strftime("%m/%Y") == mes_sel].copy()
+                mm, aa = map(int, mes_sel.split("/"))
+                prev_m, prev_a = (12, aa - 1) if mm == 1 else (mm - 1, aa)
+                chave_prev = f"{prev_m:02d}/{prev_a}"
+                df_anterior = df_base[df_base["_dt"].dt.strftime("%m/%Y") == chave_prev].copy()
+        elif modo_periodo == "Período personalizado":
+            try:
+                dt_ini = st.date_input(
+                    "Data inicial",
+                    value=data_min_base,
+                    format="DD/MM/YYYY",
+                    key="resumo_dt_ini",
+                )
+            except TypeError:
+                dt_ini = st.date_input("Data inicial", value=data_min_base, key="resumo_dt_ini")
+        elif modo_periodo == "Últimos 30 dias":
+            dt_fim_30 = data_max_base
+            dt_ini_30 = (pd.Timestamp(dt_fim_30) - pd.Timedelta(days=29)).date()
+            rotulo_periodo = f"{dt_ini_30.strftime('%d/%m/%Y')} a {dt_fim_30.strftime('%d/%m/%Y')}"
+            df_filtrado = df_base[
+                (df_base["_dt"].dt.date >= dt_ini_30) & (df_base["_dt"].dt.date <= dt_fim_30)
+            ].copy()
+            st.caption(f"Janela: {rotulo_periodo}")
+        else:
+            st.caption("Considerando todo o histórico")
+
+    with c_det2:
+        if modo_periodo == "Período personalizado":
+            try:
+                dt_fim = st.date_input(
+                    "Data final",
+                    value=data_max_base,
+                    format="DD/MM/YYYY",
+                    key="resumo_dt_fim",
+                )
+            except TypeError:
+                dt_fim = st.date_input("Data final", value=data_max_base, key="resumo_dt_fim")
+            if dt_ini > dt_fim:
+                st.warning("Data inicial maior que a final; ajuste o intervalo.")
+            else:
+                rotulo_periodo = f"{dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
+                df_filtrado = df_base[
+                    (df_base["_dt"].dt.date >= dt_ini) & (df_base["_dt"].dt.date <= dt_fim)
+                ].copy()
+                dias_janela = (dt_fim - dt_ini).days + 1
+                prev_fim = (pd.Timestamp(dt_ini) - pd.Timedelta(days=1)).date()
+                prev_ini = (pd.Timestamp(prev_fim) - pd.Timedelta(days=dias_janela - 1)).date()
+                df_anterior = df_base[
+                    (df_base["_dt"].dt.date >= prev_ini) & (df_base["_dt"].dt.date <= prev_fim)
+                ].copy()
+        else:
+            st.write("")
+
+    with c_orig:
+        origens_res = ["Todos"] + sorted([o for o in df_base["_origem"].unique() if o])
+        origem_res = st.selectbox("Origem", origens_res, key="resumo_origem")
+
+    busca_res = (
+        st.text_input(
+            "Filtrar painel por aluna / categoria / descrição",
+            placeholder="Ex.: Mensalidade, Helena, Outro...",
+            key="resumo_busca",
+        )
+        .strip()
+        .lower()
+    )
+
+    if origem_res != "Todos":
+        df_filtrado = df_filtrado[df_filtrado["_origem"] == origem_res].copy()
+        if not df_anterior.empty:
+            df_anterior = df_anterior[df_anterior["_origem"] == origem_res].copy()
+
+    if busca_res:
+        alvo = (
+            df_filtrado["aluna"].astype(str)
+            + " "
+            + df_filtrado["categoria_resolvida"].astype(str)
+            + " "
+            + df_filtrado.get("descricao", pd.Series("", index=df_filtrado.index)).fillna("").astype(str)
+        ).str.lower()
+        df_filtrado = df_filtrado[alvo.str.contains(busca_res, regex=False)].copy()
+
+    entradas = float(df_filtrado.loc[df_filtrado["_tipo"] == "ENTRADA", "_val"].sum())
+    saidas = float(df_filtrado.loc[df_filtrado["_tipo"] == "SAIDA", "_val"].sum())
+    saldo = entradas - saidas
+    qtd_ent = int((df_filtrado["_tipo"] == "ENTRADA").sum())
+    qtd_sai = int((df_filtrado["_tipo"] == "SAIDA").sum())
+    ticket_ent = entradas / qtd_ent if qtd_ent > 0 else 0.0
+
+    delta_saldo_txt = None
+    if not df_anterior.empty:
+        ent_ant = float(df_anterior.loc[df_anterior["_tipo"] == "ENTRADA", "_val"].sum())
+        sai_ant = float(df_anterior.loc[df_anterior["_tipo"] == "SAIDA", "_val"].sum())
+        saldo_ant = ent_ant - sai_ant
+        diff_saldo = saldo - saldo_ant
+        sinal = "+" if diff_saldo >= 0 else ""
+        delta_saldo_txt = f"{sinal}{formatar_moeda(diff_saldo)} vs ant."
+
+    st.caption(f"Recorte ativo: **{rotulo_periodo}** | Base total: {total_lanc_base} lançamentos")
+
+    k1, k2, k3, k4, k5 = st.columns(5)
+    k1.metric("Alunas", total_alunas)
+    k2.metric("Categorias", total_cats)
+    k3.metric("Entradas", formatar_moeda(entradas), delta=f"{qtd_ent} lanç.")
+    k4.metric("Saídas", formatar_moeda(saidas), delta=f"{qtd_sai} lanç.", delta_color="inverse")
+    k5.metric("Saldo", formatar_moeda(saldo), delta=delta_saldo_txt)
+
+    if eh_admin and "conferencia" in df_filtrado.columns:
+        status_s = df_filtrado["conferencia"].fillna("LANÇADO").astype(str).str.upper().str.strip()
+        s1, s2, s3 = st.columns(3)
+        s1.markdown(
+            "<span style='background-color:#ffa07a;color:#4a150b;padding:4px 10px;"
+            f"border-radius:6px;font-weight:700;'>LANÇADO: {int(status_s.isin(['LANÇADO', 'LANCADO']).sum())}</span>",
+            unsafe_allow_html=True,
+        )
+        s2.markdown(
+            "<span style='background-color:#dcfce7;color:#166534;padding:4px 10px;"
+            f"border-radius:6px;font-weight:700;'>OK: {int((status_s == 'OK').sum())}</span>",
+            unsafe_allow_html=True,
+        )
+        s3.markdown(
+            "<span style='background-color:#fee2e2;color:#991b1b;padding:4px 10px;"
+            f"border-radius:6px;font-weight:700;'>ERRO: {int((status_s == 'ERRO').sum())}</span>",
+            unsafe_allow_html=True,
+        )
+
+    st.caption(f"Ticket médio de entrada no recorte: **{formatar_moeda(ticket_ent)}**")
+
+    g1, g2 = st.columns(2)
+    with g1:
+        st.markdown("#### Evolução: Entradas vs. Saídas")
+        df_graf = df_filtrado.dropna(subset=["_dt"]).copy()
+        if not df_graf.empty:
+            if modo_periodo == "Todo o período":
+                df_graf["_periodo"] = df_graf["_dt"].dt.to_period("M").astype(str)
+            else:
+                df_graf["_periodo"] = df_graf["_dt"].dt.strftime("%d/%m")
+            piv = df_graf.pivot_table(
+                index="_periodo",
+                columns="_tipo",
+                values="_val",
+                aggfunc="sum",
+                fill_value=0.0,
+            )
+            for col_t in ("ENTRADA", "SAIDA"):
+                if col_t not in piv.columns:
+                    piv[col_t] = 0.0
+            st.bar_chart(piv[["ENTRADA", "SAIDA"]], use_container_width=True)
+        else:
+            st.info("Sem datas válidas para plotar evolução.")
+
+    with g2:
+        st.markdown("#### Formas de pagamento (recorte)")
+        piv_forma = df_filtrado.pivot_table(
+            index="_forma",
+            columns="_tipo",
+            values="_val",
+            aggfunc="sum",
+            fill_value=0.0,
+        )
+        if not piv_forma.empty:
+            st.bar_chart(piv_forma, use_container_width=True)
+        else:
+            st.info("Sem dados por forma de pagamento.")
+
+    e_col, s_col = st.columns(2)
+    with e_col:
+        st.markdown("#### Resumo de Entradas por categoria")
+        df_e = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
+        if df_e.empty:
+            st.info("Sem entradas no período.")
+        else:
+            res_e = (
+                df_e.groupby("categoria_resolvida", as_index=False)
+                .agg(qtd=("_val", "count"), total=("_val", "sum"))
+                .sort_values("total", ascending=False)
+            )
+            res_e["%_total"] = (res_e["total"] / entradas * 100).round(1) if entradas > 0 else 0.0
+            res_e["total"] = res_e["total"].map(formatar_moeda)
+            res_e["%_total"] = res_e["%_total"].map(lambda x: f"{x:.1f}%")
+            st.dataframe(res_e, use_container_width=True, hide_index=True)
+
+    with s_col:
+        st.markdown("#### Resumo de Saídas por categoria")
+        df_s = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
+        if df_s.empty:
+            st.info("Sem saídas no período.")
+        else:
+            res_s = (
+                df_s.groupby("categoria_resolvida", as_index=False)
+                .agg(qtd=("_val", "count"), total=("_val", "sum"))
+                .sort_values("total", ascending=False)
+            )
+            res_s["%_total"] = (res_s["total"] / saidas * 100).round(1) if saidas > 0 else 0.0
+            res_s["total"] = res_s["total"].map(formatar_moeda)
+            res_s["%_total"] = res_s["%_total"].map(lambda x: f"{x:.1f}%")
+            st.dataframe(res_s, use_container_width=True, hide_index=True)
+
+    buf_res = io.BytesIO()
+    cols_drop_aux = [c for c in df_filtrado.columns if c.startswith("_")]
+    with pd.ExcelWriter(buf_res, engine="openpyxl") as writer:
+        ocultar_exp = set() if eh_admin else set(COLUNAS_ADMIN_LANCAMENTOS)
+        formatar_df_br(
+            df_filtrado.drop(columns=cols_drop_aux, errors="ignore"),
+            ocultar_colunas=ocultar_exp,
+            formatar_moeda_cols=False,
+        ).to_excel(writer, sheet_name="resumo_lancamentos", index=False)
+    buf_res.seek(0)
+    st.download_button(
+        label="Baixar resumo filtrado (.xlsx)",
+        data=buf_res,
+        file_name="resumo_financeiro_ballet.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+    st.markdown("### Lançamentos do recorte")
+    qtd_linhas = st.selectbox(
+        "Quantidade exibida",
+        [25, 50, 100, "Todos"],
+        index=0,
+        key="resumo_qtd_linhas",
+    )
+    df_tab = df_filtrado.sort_values(by=["_dt", "id"], ascending=[False, False], na_position="last")
+    if qtd_linhas != "Todos":
+        df_tab = df_tab.head(int(qtd_linhas))
+    df_tab = df_tab.drop(columns=cols_drop_aux, errors="ignore")
+    renderizar_tabela_lancamentos(df_tab, eh_admin=eh_admin)
+
+
 def main() -> None:
     try:
         restaurar_sessao_se_necessario()
@@ -844,44 +1166,14 @@ def main() -> None:
                         st.rerun()
 
         elif pagina == "Resumo":
-            st.subheader("Resumo Geral")
-            total_lanc = len(df_lancamentos)
-            total_alunas = len(df_alunas)
-            total_cats = len(df_categorias)
-
-            entradas = 0.0
-            saidas = 0.0
-            if not df_lancamentos.empty and "valor" in df_lancamentos.columns:
-                valores = pd.to_numeric(df_lancamentos["valor"], errors="coerce").fillna(0.0)
-                if "tipo" in df_lancamentos.columns:
-                    tipos = df_lancamentos["tipo"].astype(str).str.upper().str.strip()
-                    entradas = float(valores[tipos == "ENTRADA"].sum())
-                    saidas = float(valores[tipos == "SAIDA"].sum())
-                else:
-                    entradas = float(valores.sum())
-
-            saldo = entradas - saidas
-
-            c1, c2, c3, c4, c5 = st.columns(5)
-            c1.metric("Alunas", total_alunas)
-            c2.metric("Categorias", total_cats)
-            c3.metric("Entradas", formatar_moeda(entradas))
-            c4.metric("Saídas", formatar_moeda(saidas))
-            c5.metric("Saldo", formatar_moeda(saldo))
-
-            st.caption(f"Total de lançamentos registados: {total_lanc}")
-            st.markdown("### Últimos lançamentos")
-            df_resumo = df_lancamentos.tail(25).copy()
-            if not df_resumo.empty:
-                nomes_res = [
-                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
-                    for _, r in df_resumo.iterrows()
-                ]
-                if "aluna" in df_resumo.columns:
-                    df_resumo["aluna"] = nomes_res
-                else:
-                    df_resumo.insert(1, "aluna", nomes_res)
-            renderizar_tabela_lancamentos(df_resumo, eh_admin=eh_admin)
+            renderizar_painel_resumo(
+                df_lancamentos=df_lancamentos,
+                df_alunas=df_alunas,
+                df_categorias=df_categorias,
+                mapa_id_aluna=mapa_id_aluna,
+                mapa_id_cat=mapa_id_cat,
+                eh_admin=eh_admin,
+            )
 
         elif pagina == "Lançamentos":
             st.subheader("Lançamentos")
@@ -961,7 +1253,7 @@ def main() -> None:
                 if filtro_origem != "Todos" and "origem" in df_view.columns:
                     df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
                 if filtro_mes != "Todos" and "data" in df_view.columns:
-                    dt_f = pd.to_datetime(df_view["data"], errors="coerce")
+                    dt_f = pd.to_datetime(df_view["data"], errors="coerce", dayfirst=True)
                     if filtro_mes == "Sem data":
                         df_view = df_view[dt_f.isna()]
                     else:
@@ -1609,7 +1901,9 @@ def main() -> None:
                                     df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
                                 ]
 
-                            df_sis["_dt"] = pd.to_datetime(df_sis.get("data"), errors="coerce")
+                            df_sis["_dt"] = pd.to_datetime(
+                                df_sis.get("data"), errors="coerce", dayfirst=True
+                            )
                             if mes_conf != "Todos":
                                 if mes_conf == "Sem data":
                                     df_sis = df_sis[df_sis["_dt"].isna()].copy()
