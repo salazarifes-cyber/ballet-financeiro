@@ -315,6 +315,113 @@ def main() -> None:
                 except Exception as exc:
                     st.error(f"Falha ao inserir: {exc}")
 
+        if not df_lancamentos.empty and "id" in df_lancamentos.columns:
+            with st.expander("Editar ou excluir lançamento"):
+                opcoes_ids = []
+                mapa_lanc: dict[int, dict] = {}
+                for _, row in df_lancamentos.iterrows():
+                    if pd.notna(row.get("id")):
+                        lid = int(row["id"])
+                        mapa_lanc[lid] = row.to_dict()
+                        dt_txt = str(row.get("data", ""))
+                        try:
+                            dt_txt = pd.to_datetime(dt_txt).strftime("%d/%m/%Y")
+                        except Exception:
+                            pass
+                        tipo_txt = str(row.get("tipo", ""))
+                        val_txt = formatar_moeda(
+                            float(pd.to_numeric(row.get("valor", 0), errors="coerce") or 0.0)
+                        )
+                        desc_txt = str(row.get("descricao", "") or "").strip()
+                        rotulo = f"#{lid} — {dt_txt} | {tipo_txt} | {val_txt}" + (
+                            f" | {desc_txt}" if desc_txt else ""
+                        )
+                        opcoes_ids.append((rotulo, lid))
+
+                if opcoes_ids:
+                    rotulos = [r for r, _ in opcoes_ids]
+                    mapa_rotulo_id = dict(opcoes_ids)
+                    sel_rotulo = st.selectbox(
+                        "Selecionar lançamento", rotulos, key="edit_lanc_select"
+                    )
+                    lanc_id = mapa_rotulo_id[sel_rotulo]
+                    atual = mapa_lanc[lanc_id]
+
+                    try:
+                        data_atual = pd.to_datetime(atual.get("data")).date()
+                    except Exception:
+                        data_atual = pd.Timestamp.today().date()
+
+                    col_e1, col_e2 = st.columns(2)
+                    with col_e1:
+                        tipos_e = ["ENTRADA", "SAIDA"]
+                        tipo_atual = str(atual.get("tipo", "ENTRADA")).upper()
+                        idx_t = tipos_e.index(tipo_atual) if tipo_atual in tipos_e else 0
+                        novo_tipo = st.selectbox("Tipo", tipos_e, index=idx_t, key="edit_lanc_tipo")
+                    with col_e2:
+                        origens_e = ["MANUAL", "SISBANK"]
+                        origem_atual = str(atual.get("origem", "MANUAL")).upper()
+                        idx_o = origens_e.index(origem_atual) if origem_atual in origens_e else 0
+                        nova_origem = st.selectbox(
+                            "Origem", origens_e, index=idx_o, key="edit_lanc_origem"
+                        )
+
+                    nova_desc = st.text_input(
+                        "Descrição",
+                        value=str(atual.get("descricao", "") or ""),
+                        key="edit_lanc_desc",
+                    )
+                    valor_atual = float(
+                        pd.to_numeric(atual.get("valor", 0), errors="coerce") or 0.0
+                    )
+                    novo_valor = st.number_input(
+                        "Valor (R$)",
+                        min_value=0.0,
+                        value=valor_atual,
+                        step=10.0,
+                        format="%.2f",
+                        key="edit_lanc_valor",
+                    )
+
+                    try:
+                        nova_data = st.date_input(
+                            "Data", value=data_atual, format="DD/MM/YYYY", key="edit_lanc_data"
+                        )
+                    except TypeError:
+                        nova_data = st.date_input("Data", value=data_atual, key="edit_lanc_data")
+
+                    b1, b2 = st.columns(2)
+                    with b1:
+                        if st.button("Guardar alterações", type="primary", key="btn_atualizar_lanc"):
+                            payload_upd = {
+                                "data": nova_data.strftime("%Y-%m-%d"),
+                                "tipo": novo_tipo,
+                                "origem": nova_origem,
+                                "valor": float(novo_valor),
+                                "descricao": nova_desc.strip() or None,
+                            }
+                            try:
+                                sb.table("lancamentos").update(payload_upd).eq("id", lanc_id).execute()
+                                st.success(f"Lançamento #{lanc_id} atualizado.")
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Falha ao atualizar: {exc}")
+
+                    with b2:
+                        confirmar_exc = st.checkbox(
+                            "Confirmar exclusão definitiva", key="chk_exc_lanc"
+                        )
+                        if st.button("Excluir lançamento", key="btn_excluir_lanc"):
+                            if not confirmar_exc:
+                                st.warning("Marque a confirmação antes de excluir.")
+                            else:
+                                try:
+                                    sb.table("lancamentos").delete().eq("id", lanc_id).execute()
+                                    st.success(f"Lançamento #{lanc_id} excluído.")
+                                    st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Falha ao excluir: {exc}")
+
     elif pagina == "Alunas":
         st.subheader("Alunas")
         st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
@@ -345,7 +452,9 @@ def main() -> None:
                     st.warning("Informe o nome da categoria.")
                 else:
                     try:
-                        sb.table("categorias").insert({"nome": nome_cat.strip(), "tipo": tipo_cat}).execute()
+                        sb.table("categorias").insert(
+                            {"nome": nome_cat.strip(), "tipo": tipo_cat}
+                        ).execute()
                         st.success("Categoria salva.")
                         st.rerun()
                     except Exception as exc:
