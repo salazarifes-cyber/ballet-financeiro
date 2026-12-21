@@ -911,6 +911,7 @@ def main() -> None:
                         st.session_state["lanc_feedback"] = (
                             f"Lançamento salvo ({data_ref.strftime('%d/%m/%Y')})."
                         )
+                        st.cache_data.clear()
                         st.rerun()
                     except Exception as exc:
                         st.error(f"Falha ao inserir: {exc}")
@@ -1037,24 +1038,33 @@ def main() -> None:
                                     )
 
                                 try:
-                                    sb.table("lancamentos").update(payload_upd).eq(
-                                        "id", lanc_id_busca
-                                    ).execute()
-                                    titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
-                                    registrar_auditoria(
-                                        sb=sb,
-                                        lancamento_id=lanc_id_busca,
-                                        titulo_snapshot=titulo_snap,
-                                        acao="EDITAR",
-                                        usuario=usuario_atual,
-                                        resumo_alteracoes="; ".join(diffs)
-                                        if diffs
-                                        else "Salvo sem alteração de campos",
+                                    resp_upd = (
+                                        sb.table("lancamentos")
+                                        .update(payload_upd)
+                                        .eq("id", lanc_id_busca)
+                                        .execute()
                                     )
-                                    st.session_state["lanc_feedback"] = (
-                                        f"Lançamento #{lanc_id_busca} atualizado."
-                                    )
-                                    st.rerun()
+                                    if not resp_upd.data:
+                                        st.error(
+                                            f"Nenhuma linha do lançamento #{lanc_id_busca} foi alterada (verifique a política RLS de UPDATE no Supabase)."
+                                        )
+                                    else:
+                                        titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
+                                        registrar_auditoria(
+                                            sb=sb,
+                                            lancamento_id=lanc_id_busca,
+                                            titulo_snapshot=titulo_snap,
+                                            acao="EDITAR",
+                                            usuario=usuario_atual,
+                                            resumo_alteracoes="; ".join(diffs)
+                                            if diffs
+                                            else "Salvo sem alteração de campos",
+                                        )
+                                        st.session_state["lanc_feedback"] = (
+                                            f"Lançamento #{lanc_id_busca} atualizado."
+                                        )
+                                        st.cache_data.clear()
+                                        st.rerun()
                                 except Exception as exc:
                                     st.error(f"Falha ao atualizar: {exc}")
 
@@ -1071,21 +1081,30 @@ def main() -> None:
                                 else:
                                     try:
                                         titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
-                                        sb.table("lancamentos").delete().eq(
-                                            "id", lanc_id_busca
-                                        ).execute()
-                                        registrar_auditoria(
-                                            sb=sb,
-                                            lancamento_id=lanc_id_busca,
-                                            titulo_snapshot=titulo_snap,
-                                            acao="EXCLUIR",
-                                            usuario=usuario_atual,
-                                            resumo_alteracoes="Registro excluído definitivamente",
+                                        resp_del = (
+                                            sb.table("lancamentos")
+                                            .delete()
+                                            .eq("id", lanc_id_busca)
+                                            .execute()
                                         )
-                                        st.session_state["lanc_feedback"] = (
-                                            f"Lançamento #{lanc_id_busca} excluído."
-                                        )
-                                        st.rerun()
+                                        if not resp_del.data:
+                                            st.error(
+                                                f"Nenhuma linha do lançamento #{lanc_id_busca} foi excluída (verifique a política RLS de DELETE no Supabase)."
+                                            )
+                                        else:
+                                            registrar_auditoria(
+                                                sb=sb,
+                                                lancamento_id=lanc_id_busca,
+                                                titulo_snapshot=titulo_snap,
+                                                acao="EXCLUIR",
+                                                usuario=usuario_atual,
+                                                resumo_alteracoes="Registro excluído definitivamente",
+                                            )
+                                            st.session_state["lanc_feedback"] = (
+                                                f"Lançamento #{lanc_id_busca} excluído."
+                                            )
+                                            st.cache_data.clear()
+                                            st.rerun()
                                     except Exception as exc:
                                         st.error(f"Falha ao excluir: {exc}")
 
@@ -1155,6 +1174,7 @@ def main() -> None:
                         try:
                             sb.table("alunas").insert({"nome": nome.strip(), "ativa": ativa}).execute()
                             st.success("Aluna cadastrada.")
+                            st.cache_data.clear()
                             st.rerun()
                         except Exception as exc:
                             st.error(f"Falha ao cadastrar: {exc}")
@@ -1175,6 +1195,7 @@ def main() -> None:
                                 {"nome": nome_cat.strip(), "tipo": tipo_cat}
                             ).execute()
                             st.success("Categoria salva.")
+                            st.cache_data.clear()
                             st.rerun()
                         except Exception as exc:
                             st.error(f"Falha ao salvar: {exc}")
