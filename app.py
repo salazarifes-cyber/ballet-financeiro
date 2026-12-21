@@ -1,5 +1,6 @@
 import io
 from datetime import datetime, timezone
+import numpy as np
 import pandas as pd
 import streamlit as st
 from supabase import Client, create_client
@@ -53,6 +54,48 @@ def formatar_df_br(df: pd.DataFrame) -> pd.DataFrame:
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
     return out
+
+
+def parse_valor_br(serie: pd.Series) -> pd.Series:
+    if pd.api.types.is_numeric_dtype(serie):
+        return pd.to_numeric(serie, errors="coerce").fillna(0.0)
+    limpo = (
+        serie.fillna("")
+        .astype(str)
+        .str.replace("R$", "", regex=False)
+        .str.replace("\u00a0", "", regex=False)
+        .str.strip()
+    )
+    ambos = limpo.str.contains(",", regex=False) & limpo.str.contains(".", regex=False)
+    res = pd.Series(0.0, index=serie.index)
+
+    idx_ambos = limpo[ambos].index
+    if len(idx_ambos) > 0:
+        s_a = limpo.loc[idx_ambos].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+        res.loc[idx_ambos] = pd.to_numeric(s_a, errors="coerce").fillna(0.0)
+
+    rest = ~ambos
+    idx_rest = limpo[rest].index
+    if len(idx_rest) > 0:
+        s_r = limpo.loc[idx_rest].str.replace(",", ".", regex=False)
+        res.loc[idx_rest] = pd.to_numeric(s_r, errors="coerce").fillna(0.0)
+
+    return res
+
+
+def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
+    nome = uploaded_file.name.lower()
+    if nome.endswith(".xlsx") or nome.endswith(".xls"):
+        return pd.read_excel(uploaded_file)
+    raw = uploaded_file.getvalue()
+    for sep in (";", ",", "\t"):
+        try:
+            df_try = pd.read_csv(io.BytesIO(raw), sep=sep, encoding="utf-8-sig")
+            if df_try.shape[1] >= 2:
+                return df_try
+        except Exception:
+            continue
+    return pd.read_csv(io.BytesIO(raw), encoding="latin1")
 
 
 def select_com_busca_e_outros(
@@ -141,6 +184,100 @@ def registrar_auditoria(
         st.warning(f"Lançamento salvo, mas não foi possível gravar o histórico: {exc}")
 
 
+def conciliar_extrato(
+    df_sistema: pd.DataFrame,
+    df_extrato_norm: pd.DataFrame,
+    janela_dias: int = 1,
+    tol_valor: float = 0.01,
+) -> pd.DataFrame:
+    usados_ext: set[int] = set()
+    linhas: list[dict] = []
+
+    for _, s_row in df_sistema.iterrows():
+        s_dt = s_row["_dt"]
+        s_val = float(s_row["_val_abs"])
+        s_tipo = s_row["_tipo"]
+
+        melhor_idx = None
+        melhor_diff_dias = None
+
+        for e_idx, e_row in df_extrato_norm.iterrows():
+            if e_idx in usados_ext:
+                continue
+            e_dt = e_row["_dt"]
+            e_val = float(e_row["_val_abs"])
+            e_tipo = e_row["_tipo"]
+
+            if pd.isna(s_dt) or pd.isna(e_dt):
+                continue
+            if abs(s_val - e_val) > tol_valor:
+                continue
+            if s_tipo and e_tipo and s_tipo != e_tipo:
+                continue
+
+            diff_dias = abs((s_dt - e_dt).days)
+            if diff_dias <= janela_dias:
+                if melhor_diff_dias is None or diff_dias < melhor_diff_dias:
+                    melhor_diff_dias = diff_dias
+                    melhor_idx = e_idx
+
+        if melhor_idx is not None:
+            usados_ext.add(melhor_idx)
+            e_match = df_extrato_norm.loc[melhor_idx]
+            linhas.append(
+                {
+                    "status": "CONCILIADO",
+                    "id_sistema": s_row.get("id"),
+                    "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
+                    "data_extrato": e_match["_dt"].strftime("%d/%m/%Y")
+                    if pd.notna(e_match["_dt"])
+                    else "",
+                    "diff_dias": melhor_diff_dias,
+                    "tipo": s_tipo or e_match["_tipo"],
+                    "aluna_descricao_sistema": s_row.get("_titulo_curto", ""),
+                    "descricao_extrato": e_match["_desc"],
+                    "valor_sistema": s_val,
+                    "valor_extrato": float(e_match["_val_abs"]),
+                }
+            )
+        else:
+            linhas.append(
+                {
+                    "status": "SO_NO_SISTEMA",
+                    "id_sistema": s_row.get("id"),
+                    "data_sistema": s_dt.strftime("%d/%m/%Y") if pd.notna(s_dt) else "",
+                    "data_extrato": "",
+                    "diff_dias": np.nan,
+                    "tipo": s_tipo,
+                    "aluna_descricao_sistema": s_row.get("_titulo_curto", ""),
+                    "descricao_extrato": "",
+                    "valor_sistema": s_val,
+                    "valor_extrato": 0.0,
+                }
+            )
+
+    for e_idx, e_row in df_extrato_norm.iterrows():
+        if e_idx in usados_ext:
+            continue
+        e_dt = e_row["_dt"]
+        linhas.append(
+            {
+                "status": "SO_NO_EXTRATO",
+                "id_sistema": np.nan,
+                "data_sistema": "",
+                "data_extrato": e_dt.strftime("%d/%m/%Y") if pd.notna(e_dt) else "",
+                "diff_dias": np.nan,
+                "tipo": e_row["_tipo"],
+                "aluna_descricao_sistema": "",
+                "descricao_extrato": e_row["_desc"],
+                "valor_sistema": 0.0,
+                "valor_extrato": float(e_row["_val_abs"]),
+            }
+        )
+
+    return pd.DataFrame(linhas)
+
+
 def main() -> None:
     st.title("🩰 Controle Financeiro — Escola de Balé")
 
@@ -157,7 +294,7 @@ def main() -> None:
             placeholder="Ex.: Polydiana / Christopher",
             key="usuario_operador",
         ).strip()
-        st.caption("Futuro: login individual com senha via Supabase Auth.")
+        st.caption("Autenticação por senha ficará para a etapa final.")
 
         st.divider()
         st.header("Navegação")
@@ -632,10 +769,14 @@ def main() -> None:
             if df_auditoria.empty:
                 st.info("Ainda não há registros de auditoria (ou a tabela ainda não foi criada).")
             else:
-                busca_hist = st.text_input(
-                    "Buscar no histórico (ID, nome da aluna, descrição ou usuário)",
-                    key="filtro_hist_busca",
-                ).strip().lower()
+                busca_hist = (
+                    st.text_input(
+                        "Buscar no histórico (ID, nome da aluna, descrição ou usuário)",
+                        key="filtro_hist_busca",
+                    )
+                    .strip()
+                    .lower()
+                )
 
                 df_h = df_auditoria.copy()
                 if "alterado_em" in df_h.columns:
@@ -715,19 +856,148 @@ def main() -> None:
                         st.error(f"Falha ao salvar: {exc}")
 
     elif pagina == "Conferência":
-        st.subheader("Conferência e Exportação")
-        st.write("Verifique os registros carregados do Supabase antes de conciliar.")
+        st.subheader("Conferência, Conciliação SisBank e Exportação")
 
-        tab1, tab2, tab3, tab4 = st.tabs(
-            ["Lançamentos", "Alunas", "Categorias", "Histórico"]
+        tab1, tab2, tab3, tab4, tab5 = st.tabs(
+            ["Conciliação SisBank", "Lançamentos", "Alunas", "Categorias", "Histórico"]
         )
+
         with tab1:
-            st.dataframe(formatar_df_br(df_lancamentos), use_container_width=True)
+            st.write("Envie o extrato do SisBank (.csv ou .xlsx) para cruzar com os lançamentos.")
+            arquivo_ext = st.file_uploader(
+                "Extrato SisBank", type=["csv", "xlsx", "xls"], key="upload_extrato_sisbank"
+            )
+
+            col_cfg1, col_cfg2, col_cfg3 = st.columns(3)
+            with col_cfg1:
+                base_origens = st.selectbox(
+                    "Cruzar sistema com",
+                    ["MANUAL", "TODOS"],
+                    key="conc_base_origens",
+                )
+            with col_cfg2:
+                janela_dias = int(
+                    st.number_input("Tolerância de data (± dias)", min_value=0, max_value=10, value=1)
+                )
+            with col_cfg3:
+                tol_valor = float(
+                    st.number_input(
+                        "Tolerância de valor (R$)", min_value=0.0, max_value=5.0, value=0.01, step=0.01
+                    )
+                )
+
+            df_conc_final = pd.DataFrame()
+            if arquivo_ext is not None:
+                try:
+                    df_ext = ler_extrato_upload(arquivo_ext)
+                except Exception as exc:
+                    st.error(f"Falha ao ler o arquivo: {exc}")
+                    df_ext = pd.DataFrame()
+
+                if not df_ext.empty:
+                    cols_ext = list(df_ext.columns)
+                    m1, m2, m3, m4 = st.columns(4)
+                    with m1:
+                        col_data = st.selectbox("Coluna Data", cols_ext, key="ext_col_data")
+                    with m2:
+                        col_valor = st.selectbox("Coluna Valor", cols_ext, key="ext_col_valor")
+                    with m3:
+                        col_desc = st.selectbox(
+                            "Coluna Descrição", ["(nenhuma)"] + cols_ext, key="ext_col_desc"
+                        )
+                    with m4:
+                        col_tipo = st.selectbox(
+                            "Coluna Tipo (opcional)",
+                            ["(inferir pelo sinal)"] + cols_ext,
+                            key="ext_col_tipo",
+                        )
+
+                    valores_raw = parse_valor_br(df_ext[col_valor])
+                    datas_raw = pd.to_datetime(df_ext[col_data], errors="coerce", dayfirst=True)
+
+                    if col_tipo != "(inferir pelo sinal)":
+                        tipos_ext = (
+                            df_ext[col_tipo]
+                            .fillna("")
+                            .astype(str)
+                            .str.upper()
+                            .apply(
+                                lambda x: "SAIDA"
+                                if any(k in x for k in ("SAID", "DEB", "PAG", "DÉB"))
+                                else "ENTRADA"
+                            )
+                        )
+                    else:
+                        tipos_ext = np.where(valores_raw < 0, "SAIDA", "ENTRADA")
+
+                    df_ext_norm = pd.DataFrame(
+                        {
+                            "_dt": datas_raw,
+                            "_val_abs": valores_raw.abs(),
+                            "_tipo": tipos_ext,
+                            "_desc": df_ext[col_desc].fillna("").astype(str)
+                            if col_desc != "(nenhuma)"
+                            else "",
+                        }
+                    )
+
+                    df_sis = df_lancamentos.copy()
+                    if not df_sis.empty:
+                        if base_origens == "MANUAL" and "origem" in df_sis.columns:
+                            df_sis = df_sis[
+                                df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
+                            ]
+
+                        df_sis["_dt"] = pd.to_datetime(df_sis.get("data"), errors="coerce")
+                        df_sis["_val_abs"] = pd.to_numeric(
+                            df_sis.get("valor"), errors="coerce"
+                        ).fillna(0.0).abs()
+                        df_sis["_tipo"] = (
+                            df_sis.get("tipo", pd.Series("", index=df_sis.index))
+                            .fillna("")
+                            .astype(str)
+                            .str.upper()
+                        )
+                        df_sis["_titulo_curto"] = [
+                            montar_titulo_lancamento(r.to_dict(), mapa_id_aluna)
+                            for _, r in df_sis.iterrows()
+                        ]
+
+                        df_conc_final = conciliar_extrato(
+                            df_sistema=df_sis,
+                            df_extrato_norm=df_ext_norm,
+                            janela_dias=janela_dias,
+                            tol_valor=tol_valor,
+                        )
+
+                        qtd_ok = int((df_conc_final["status"] == "CONCILIADO").sum())
+                        qtd_sis = int((df_conc_final["status"] == "SO_NO_SISTEMA").sum())
+                        qtd_ext = int((df_conc_final["status"] == "SO_NO_EXTRATO").sum())
+
+                        k1, k2, k3 = st.columns(3)
+                        k1.metric("Conciliados", qtd_ok)
+                        k2.metric("Só no sistema", qtd_sis)
+                        k3.metric("Só no extrato", qtd_ext)
+
+                        filtro_conc = st.selectbox(
+                            "Mostrar",
+                            ["Todos", "SO_NO_SISTEMA", "SO_NO_EXTRATO", "CONCILIADO"],
+                            key="filtro_conc_status",
+                        )
+                        df_conc_view = (
+                            df_conc_final
+                            if filtro_conc == "Todos"
+                            else df_conc_final[df_conc_final["status"] == filtro_conc]
+                        )
+                        st.dataframe(df_conc_view, use_container_width=True)
+
         with tab2:
-            st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
+            st.dataframe(formatar_df_br(df_lancamentos), use_container_width=True)
         with tab3:
-            st.dataframe(formatar_df_br(df_categorias), use_container_width=True)
+            st.dataframe(formatar_df_br(df_alunas), use_container_width=True)
         with tab4:
+            st.dataframe(formatar_df_br(df_categorias), use_container_width=True)
+        with tab5:
             st.dataframe(formatar_df_br(df_auditoria), use_container_width=True)
 
         buffer = io.BytesIO()
@@ -736,6 +1006,8 @@ def main() -> None:
             formatar_df_br(df_alunas).to_excel(writer, sheet_name="alunas", index=False)
             formatar_df_br(df_categorias).to_excel(writer, sheet_name="categorias", index=False)
             formatar_df_br(df_auditoria).to_excel(writer, sheet_name="historico", index=False)
+            if not df_conc_final.empty:
+                df_conc_final.to_excel(writer, sheet_name="conciliacao", index=False)
         buffer.seek(0)
 
         st.download_button(
