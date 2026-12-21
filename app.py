@@ -15,6 +15,7 @@ import streamlit as st
 from supabase import Client, create_client
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
+TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
@@ -40,7 +41,7 @@ PALETA_PIZZA = [
 ]
 
 st.set_page_config(
-    page_title="Financeiro Ballet",
+    page_title="Financeiro Ballet - Pollydiana Salazar",
     page_icon="🩰",
     layout="wide",
 )
@@ -237,7 +238,7 @@ def sair_sessao() -> None:
 
 
 def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
-    st.title("🩰 Controle Financeiro — Escola de Balé")
+    st.title(TITULO_APP)
     st.subheader("Troca de senha obrigatória (primeiro acesso)")
     st.warning("Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema.")
     st.caption(
@@ -299,7 +300,7 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
 def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> str:
     assunto = urllib.parse.quote(f"[Financeiro Ballet] Pedido de acesso — {email_solicitante}")
     corpo = urllib.parse.quote(
-        f"Olá,\n\nFoi solicitada aprovação de acesso ao Controle Financeiro — Escola de Balé.\n"
+        f"Olá,\n\nFoi solicitada aprovação de acesso ao Controle Financeiro — Ballet - Pollydiana Salazar.\n"
         f"Nome: {nome}\n"
         f"E-mail: {email_solicitante}\n"
         f"Motivo/Função: {motivo or 'Não informado'}\n\n"
@@ -309,7 +310,7 @@ def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> s
 
 
 def tela_login() -> None:
-    st.title("🩰 Controle Financeiro — Escola de Balé")
+    st.title(TITULO_APP)
 
     tab_login, tab_solicitar = st.tabs(["Entrar", "Solicitar acesso"])
 
@@ -1278,7 +1279,7 @@ def main() -> None:
             tela_troca_senha_obrigatoria(sb, usuario_atual)
             return
 
-        st.title("🩰 Controle Financeiro — Escola de Balé")
+        st.title(TITULO_APP)
 
         if "lanc_form_seq" not in st.session_state:
             st.session_state["lanc_form_seq"] = 0
@@ -1382,123 +1383,6 @@ def main() -> None:
             if "lanc_feedback" in st.session_state:
                 st.success(st.session_state.pop("lanc_feedback"))
 
-            df_view = df_lancamentos.copy()
-            if not df_view.empty:
-                nomes_resolvidos = [
-                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna) for _, r in df_view.iterrows()
-                ]
-                if "aluna" in df_view.columns:
-                    df_view["aluna"] = nomes_resolvidos
-                else:
-                    df_view.insert(0, "aluna", nomes_resolvidos)
-
-                if "categoria_id" in df_view.columns:
-                    ids_c = pd.to_numeric(df_view["categoria_id"], errors="coerce")
-                    nomes_c = ids_c.map(mapa_id_cat).fillna("")
-                    if "categoria_nome_outros" in df_view.columns:
-                        outros_c = df_view["categoria_nome_outros"].fillna("").astype(str).str.strip()
-                        nomes_c = nomes_c.where(nomes_c != "", outros_c)
-                    if "categoria" in df_view.columns:
-                        cat_txt = df_view["categoria"].fillna("").astype(str).str.strip()
-                        nomes_c = nomes_c.where(nomes_c != "", cat_txt)
-                    df_view.insert(1, "categoria_resolvida", nomes_c.where(nomes_c != "", "Outro"))
-
-                f1, f2, f3, f4 = st.columns(4)
-                with f1:
-                    tipos_disp = ["Todos"] + (
-                        sorted(df_view["tipo"].dropna().astype(str).str.upper().unique().tolist())
-                        if "tipo" in df_view.columns
-                        else []
-                    )
-                    filtro_tipo = st.selectbox("Tipo", tipos_disp, key="filtro_lanc_tipo")
-
-                with f2:
-                    origens_disp = ["Todos"] + (
-                        sorted(df_view["origem"].dropna().astype(str).str.upper().unique().tolist())
-                        if "origem" in df_view.columns
-                        else []
-                    )
-                    filtro_origem = st.selectbox("Origem", origens_disp, key="filtro_lanc_origem")
-
-                with f3:
-                    meses_disp = (
-                        obter_opcoes_mes_ano(df_view["data"])
-                        if "data" in df_view.columns
-                        else ["Todos"]
-                    )
-                    filtro_mes = st.selectbox("Mês/Ano", meses_disp, key="filtro_lanc_mes")
-
-                with f4:
-                    busca_aluna = (
-                        st.text_input(
-                            "Buscar aluna",
-                            placeholder="Ex.: Maria, Outro...",
-                            key="filtro_lanc_aluna",
-                        )
-                        .strip()
-                        .lower()
-                    )
-
-                busca_txt = (
-                    st.text_input(
-                        "Buscar descrição / categoria",
-                        placeholder="Ex.: ESPETACULO, PIX, TELAO...",
-                        key="filtro_lanc_busca",
-                    )
-                    .strip()
-                    .lower()
-                )
-
-                if filtro_tipo != "Todos" and "tipo" in df_view.columns:
-                    df_view = df_view[df_view["tipo"].astype(str).str.upper() == filtro_tipo]
-                if filtro_origem != "Todos" and "origem" in df_view.columns:
-                    df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
-                if filtro_mes != "Todos" and "data" in df_view.columns:
-                    dt_f = parse_datas_seguro(df_view["data"])
-                    if filtro_mes == "Sem data":
-                        df_view = df_view[dt_f.isna()]
-                    else:
-                        df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
-                if busca_aluna:
-                    cols_aluna = [
-                        c for c in ("aluna", "aluna_nome_outros", "responsavel_aluna") if c in df_view.columns
-                    ]
-                    if cols_aluna:
-                        mask_a = pd.Series(False, index=df_view.index)
-                        for c in cols_aluna:
-                            serie_a = normalizar_aluna_serie(df_view[c], fallback="Outro").str.lower()
-                            mask_a = mask_a | serie_a.str.contains(busca_aluna, regex=False)
-                        df_view = df_view[mask_a]
-                if busca_txt:
-                    cols_busca = [
-                        c
-                        for c in ("categoria_resolvida", "categoria", "descricao", "forma_pagamento")
-                        if c in df_view.columns
-                    ]
-                    if cols_busca:
-                        mask_b = pd.Series(False, index=df_view.index)
-                        for c in cols_busca:
-                            mask_b = mask_b | df_view[c].fillna("").astype(str).str.lower().str.contains(
-                                busca_txt, regex=False
-                            )
-                        df_view = df_view[mask_b]
-
-                if "valor" in df_view.columns:
-                    vals = pd.to_numeric(df_view["valor"], errors="coerce").fillna(0.0)
-                    tipos_v = (
-                        df_view["tipo"].astype(str).str.upper()
-                        if "tipo" in df_view.columns
-                        else pd.Series("", index=df_view.index)
-                    )
-                    e_f = float(vals[tipos_v == "ENTRADA"].sum())
-                    s_f = float(vals[tipos_v == "SAIDA"].sum())
-                    m1, m2, m3 = st.columns(3)
-                    m1.metric("Entradas (filtro)", formatar_moeda(e_f))
-                    m2.metric("Saídas (filtro)", formatar_moeda(s_f))
-                    m3.metric("Saldo (filtro)", formatar_moeda(e_f - s_f))
-
-            renderizar_tabela_lancamentos(df_view, eh_admin=eh_admin)
-
             nomes_alunas: list[str] = []
             mapa_aluna_id: dict[str, int] = {}
             if not df_alunas.empty and "nome" in df_alunas.columns:
@@ -1535,6 +1419,7 @@ def main() -> None:
 
             seq = st.session_state["lanc_form_seq"]
 
+            # 1. Novo lançamento (primeira coisa)
             with st.expander("Novo lançamento", expanded=True):
                 aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
                     label="Nome / Aluna",
@@ -1632,6 +1517,7 @@ def main() -> None:
                     except Exception as exc:
                         st.error(f"Falha ao inserir: {exc}")
 
+            # 2. Editar ou excluir lançamento
             if not df_lancamentos.empty and "id" in df_lancamentos.columns:
                 with st.expander("Editar ou excluir lançamento (busca por ID)", expanded=False):
                     mapa_lanc: dict[int, dict] = {}
@@ -1884,6 +1770,7 @@ def main() -> None:
                                     except Exception as exc:
                                         st.error(f"Falha ao excluir: {exc}")
 
+            # 3. Histórico de modificações
             with st.expander("Histórico de modificações (buscar por ID ou título)"):
                 if df_auditoria.empty:
                     st.info("Ainda não há registros de auditoria (ou a tabela ainda não foi criada).")
@@ -1935,6 +1822,111 @@ def main() -> None:
                     ]
                     df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
                     st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True)
+
+            # 4. Busca e tabela de lançamentos por último
+            st.markdown("### Buscar lançamentos")
+            df_view = df_lancamentos.copy()
+            if not df_view.empty:
+                nomes_resolvidos = [
+                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna) for _, r in df_view.iterrows()
+                ]
+                if "aluna" in df_view.columns:
+                    df_view["aluna"] = nomes_resolvidos
+                else:
+                    df_view.insert(0, "aluna", nomes_resolvidos)
+
+                if "categoria_id" in df_view.columns:
+                    ids_c = pd.to_numeric(df_view["categoria_id"], errors="coerce")
+                    nomes_c = ids_c.map(mapa_id_cat).fillna("")
+                    if "categoria_nome_outros" in df_view.columns:
+                        outros_c = df_view["categoria_nome_outros"].fillna("").astype(str).str.strip()
+                        nomes_c = nomes_c.where(nomes_c != "", outros_c)
+                    if "categoria" in df_view.columns:
+                        cat_txt = df_view["categoria"].fillna("").astype(str).str.strip()
+                        nomes_c = nomes_c.where(nomes_c != "", cat_txt)
+                    df_view.insert(1, "categoria_resolvida", nomes_c.where(nomes_c != "", "Outro"))
+
+                f1, f2, f3, f4 = st.columns(4)
+                with f1:
+                    tipos_disp = ["Todos"] + (
+                        sorted(df_view["tipo"].dropna().astype(str).str.upper().unique().tolist())
+                        if "tipo" in df_view.columns
+                        else []
+                    )
+                    filtro_tipo = st.selectbox("Tipo", tipos_disp, key="filtro_lanc_tipo")
+
+                with f2:
+                    origens_disp = ["Todos"] + (
+                        sorted(df_view["origem"].dropna().astype(str).str.upper().unique().tolist())
+                        if "origem" in df_view.columns
+                        else []
+                    )
+                    filtro_origem = st.selectbox("Origem", origens_disp, key="filtro_lanc_origem")
+
+                with f3:
+                    meses_disp = (
+                        obter_opcoes_mes_ano(df_view["data"])
+                        if "data" in df_view.columns
+                        else ["Todos"]
+                    )
+                    filtro_mes = st.selectbox("Mês/Ano", meses_disp, key="filtro_lanc_mes")
+
+                with f4:
+                    busca_aluna = (
+                        st.text_input(
+                            "Buscar aluna",
+                            placeholder="Ex.: Maria, Outro...",
+                            key="filtro_lanc_aluna",
+                        )
+                        .strip()
+                        .lower()
+                    )
+
+                busca_txt = (
+                    st.text_input(
+                        "Buscar descrição / categoria",
+                        placeholder="Ex.: ESPETACULO, PIX, TELAO...",
+                        key="filtro_lanc_busca",
+                    )
+                    .strip()
+                    .lower()
+                )
+
+                if filtro_tipo != "Todos" and "tipo" in df_view.columns:
+                    df_view = df_view[df_view["tipo"].astype(str).str.upper() == filtro_tipo]
+                if filtro_origem != "Todos" and "origem" in df_view.columns:
+                    df_view = df_view[df_view["origem"].astype(str).str.upper() == filtro_origem]
+                if filtro_mes != "Todos" and "data" in df_view.columns:
+                    dt_f = parse_datas_seguro(df_view["data"])
+                    if filtro_mes == "Sem data":
+                        df_view = df_view[dt_f.isna()]
+                    else:
+                        df_view = df_view[dt_f.dt.strftime("%m/%Y") == filtro_mes]
+                if busca_aluna:
+                    cols_aluna = [
+                        c for c in ("aluna", "aluna_nome_outros", "responsavel_aluna") if c in df_view.columns
+                    ]
+                    if cols_aluna:
+                        mask_a = pd.Series(False, index=df_view.index)
+                        for c in cols_aluna:
+                            serie_a = normalizar_aluna_serie(df_view[c], fallback="Outro").str.lower()
+                            mask_a = mask_a | serie_a.str.contains(busca_aluna, regex=False)
+                        df_view = df_view[mask_a]
+                if busca_txt:
+                    cols_busca = [
+                        c
+                        for c in ("categoria_resolvida", "categoria", "descricao", "forma_pagamento")
+                        if c in df_view.columns
+                    ]
+                    if cols_busca:
+                        mask_b = pd.Series(False, index=df_view.index)
+                        for c in cols_busca:
+                            mask_b = mask_b | df_view[c].fillna("").astype(str).str.lower().str.contains(
+                                busca_txt, regex=False
+                            )
+                        df_view = df_view[mask_b]
+
+            renderizar_tabela_lancamentos(df_view, eh_admin=eh_admin)
 
         elif pagina == "Alunas":
             st.subheader("Alunas")
