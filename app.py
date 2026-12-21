@@ -1,5 +1,10 @@
+import base64
+import hashlib
+import hmac
 import io
+import json
 import re
+import time
 import urllib.parse
 from datetime import datetime, timezone
 import numpy as np
@@ -9,6 +14,7 @@ from supabase import Client, create_client
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
+SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 
 st.set_page_config(
     page_title="Financeiro Ballet",
@@ -43,6 +49,69 @@ def get_supabase_config() -> tuple[str, str]:
     return url, key
 
 
+def _get_state_secret() -> bytes:
+    secret = str(st.secrets.get("AUTH_STATE_SECRET", "") or "").strip()
+    if secret:
+        return secret.encode("utf-8")
+    key = str(st.secrets.get("SUPABASE_KEY", "") or "fallback-key").encode("utf-8")
+    return hashlib.sha256(key).digest()
+
+
+def _codificar_sessao_url(session_dict: dict) -> str:
+    payload = {
+        "exp": int(time.time()) + SESSION_TTL_SECONDS,
+        "s": session_dict,
+    }
+    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    sig = hmac.new(_get_state_secret(), raw, hashlib.sha256).digest()
+    token = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+    tag = base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+    return f"{token}.{tag}"
+
+
+def _decodificar_sessao_url(valor: str) -> dict | None:
+    if not valor or "." not in valor:
+        return None
+    token, tag = valor.split(".", 1)
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        sig = base64.urlsafe_b64decode(tag + "=" * (-len(tag) % 4))
+        esperado = hmac.new(_get_state_secret(), raw, hashlib.sha256).digest()
+        if not hmac.compare_digest(sig, esperado):
+            return None
+        payload = json.loads(raw.decode("utf-8"))
+        if int(payload.get("exp", 0)) < int(time.time()):
+            return None
+        s = payload.get("s")
+        if isinstance(s, dict) and s.get("access_token") and s.get("refresh_token"):
+            return s
+    except Exception:
+        return None
+    return None
+
+
+def salvar_sessao_persistente(session_dict: dict) -> None:
+    st.session_state["sb_auth_session"] = session_dict
+    try:
+        st.query_params["auth_s"] = _codificar_sessao_url(session_dict)
+    except Exception:
+        pass
+
+
+def restaurar_sessao_se_necessario() -> None:
+    if st.session_state.get("sb_auth_session"):
+        return
+    try:
+        token_url = st.query_params.get("auth_s")
+    except Exception:
+        token_url = None
+    if isinstance(token_url, list):
+        token_url = token_url[0] if token_url else None
+    sess = _decodificar_sessao_url(str(token_url or ""))
+    if sess:
+        st.session_state["sb_auth_session"] = sess
+
+
 @st.cache_resource
 def get_supabase_anon() -> Client:
     url, key = get_supabase_config()
@@ -57,12 +126,22 @@ def get_supabase_authed() -> Client:
         refresh_token = auth_session.get("refresh_token")
         if access_token and refresh_token:
             try:
-                sb.auth.set_session(access_token, refresh_token)
+                res = sb.auth.set_session(access_token, refresh_token)
+                nova_sess = getattr(res, "session", None)
+                user = getattr(res, "user", None)
+                if nova_sess and getattr(nova_sess, "access_token", None):
+                    atualizada = {
+                        "access_token": nova_sess.access_token,
+                        "refresh_token": getattr(nova_sess, "refresh_token", refresh_token),
+                    }
+                    if atualizada != auth_session:
+                        salvar_sessao_persistente(atualizada)
+                if user and not st.session_state.get("sb_user_email"):
+                    st.session_state["sb_user_email"] = (getattr(user, "email", "") or "").lower()
+                    st.session_state["sb_user_id"] = getattr(user, "id", "")
             except Exception as exc:
                 st.warning(f"Sessão expirada ou inválida; faça login novamente. ({exc})")
-                for k in ("sb_auth_session", "sb_user_email", "sb_user_id", "precisa_trocar_senha"):
-                    st.session_state.pop(k, None)
-                st.rerun()
+                sair_sessao()
     return sb
 
 
@@ -100,10 +179,12 @@ def fazer_login(email: str, senha: str) -> tuple[bool, str]:
         email_norm = (getattr(user, "email", None) or email.strip()).lower()
         user_meta = getattr(user, "user_metadata", None) or {}
 
-        st.session_state["sb_auth_session"] = {
-            "access_token": session.access_token,
-            "refresh_token": session.refresh_token,
-        }
+        salvar_sessao_persistente(
+            {
+                "access_token": session.access_token,
+                "refresh_token": session.refresh_token,
+            }
+        )
         st.session_state["sb_user_email"] = email_norm
         st.session_state["sb_user_id"] = getattr(user, "id", "")
 
@@ -124,6 +205,11 @@ def sair_sessao() -> None:
         pass
     for chave in ("sb_auth_session", "sb_user_email", "sb_user_id", "precisa_trocar_senha"):
         st.session_state.pop(chave, None)
+    try:
+        if "auth_s" in st.query_params:
+            del st.query_params["auth_s"]
+    except Exception:
+        pass
     st.rerun()
 
 
@@ -163,10 +249,12 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
             )
             session_upd = getattr(resp_upd, "session", None)
             if session_upd and getattr(session_upd, "access_token", None):
-                st.session_state["sb_auth_session"] = {
-                    "access_token": session_upd.access_token,
-                    "refresh_token": session_upd.refresh_token,
-                }
+                salvar_sessao_persistente(
+                    {
+                        "access_token": session_upd.access_token,
+                        "refresh_token": session_upd.refresh_token,
+                    }
+                )
             try:
                 sb.table("solicitacoes_acesso").update(
                     {"precisa_trocar_senha": False}
@@ -553,6 +641,7 @@ def conciliar_extrato(
 
 def main() -> None:
     try:
+        restaurar_sessao_se_necessario()
         if not st.session_state.get("sb_auth_session"):
             tela_login()
             return
