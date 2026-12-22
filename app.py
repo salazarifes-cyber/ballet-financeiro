@@ -62,14 +62,8 @@ CAMINHOS_LOGO = [
     _BASE_DIR / "assets" / "logo_escola.webp",
 ]
 
-_RE_LINHA_PDF = re.compile(
-    r"^(?P<num>\d{5,})\s+(?P<ref>.+?)\s+"
-    r"(?P<venc>\d{2}/\d{2}/\d{4})\s+R\$\s*(?P<val>[\d.,]*)\s+"
-    r"(?P<pgto>\d{2}/\d{2}/\d{4})\s+"
-    r"(?P<rec>-?R\$\s*[\d.,]+)?\s*"
-    r"(?P<desp>-?R\$\s*[\d.,]+)?\s*"
-    r"(?P<forma>[A-ZÇÃÕÉÍÓÚ /.-]+?)\s+(?P<aluno>.+)$"
-)
+_RE_DATA = re.compile(r"\d{2}/\d{2}/\d{4}")
+_RE_MOEDA = re.compile(r"-?R\$\s*[\d.,]+")
 
 
 def obter_logo_escola():
@@ -649,6 +643,22 @@ def _eh_transferencia_texto(serie: pd.Series) -> pd.Series:
     return txt.str.contains("transfer", regex=False)
 
 
+def extrair_linhas_brutas_pdf(uploaded_file, max_linhas: int = 40) -> list[str]:
+    if PdfReader is None:
+        return []
+    reader = PdfReader(io.BytesIO(uploaded_file.getvalue()))
+    amostra: list[str] = []
+    for page in reader.pages:
+        texto = page.extract_text() or ""
+        for raw_line in texto.splitlines():
+            linha = " ".join(raw_line.split())
+            if linha:
+                amostra.append(linha)
+                if len(amostra) >= max_linhas:
+                    return amostra
+    return amostra
+
+
 def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
     if PdfReader is None:
         raise RuntimeError("Instale 'pypdf' no requirements.txt para ler PDF.")
@@ -659,31 +669,63 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
         texto = page.extract_text() or ""
         for raw_line in texto.splitlines():
             linha = " ".join(raw_line.split())
-            if not linha or linha.startswith(("Gerado em:", "Página ", "ESCOLA DE BALLET")):
+            if not linha or linha.startswith(
+                ("Gerado em:", "Página ", "ESCOLA DE BALLET", "N°", "Registro dos")
+            ):
                 continue
-            m = _RE_LINHA_PDF.match(linha)
-            if not m:
+
+            m_num = re.match(r"^(\d{5,})\s+(.*)$", linha)
+            if not m_num:
                 continue
-            ref = m.group("ref").strip()
-            rec_val = float(abs(parse_valor_br(pd.Series([m.group("rec") or "0"])).iloc[0]))
-            desp_val = float(abs(parse_valor_br(pd.Series([m.group("desp") or "0"])).iloc[0]))
+
+            numero = m_num.group(1)
+            resto = m_num.group(2)
+
+            datas = list(_RE_DATA.finditer(resto))
+            if len(datas) < 2:
+                continue
+
+            ref = resto[: datas[0].start()].strip()
+            dt_pgto_str = datas[1].group(0)
+            apos_pgto = resto[datas[1].end() :].strip()
+
+            moedas = list(_RE_MOEDA.finditer(apos_pgto))
+            rec_val = 0.0
+            desp_val = 0.0
+            fim_moedas = 0
+
+            for m_val in moedas:
+                val_num = float(parse_valor_br(pd.Series([m_val.group(0)])).iloc[0])
+                if m_val.group(0).startswith("-") or val_num < 0:
+                    desp_val += abs(val_num)
+                elif val_num > 0:
+                    rec_val += abs(val_num)
+                fim_moedas = max(fim_moedas, m_val.end())
+
+            cauda = apos_pgto[fim_moedas:].strip()
             is_transf = bool(_eh_transferencia_texto(pd.Series([ref])).iloc[0])
-            tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val != 0 else "ENTRADA")
-            valor_abs = desp_val if desp_val != 0 else rec_val
-            if valor_abs == 0:
-                valor_abs = float(abs(parse_valor_br(pd.Series([m.group("val") or "0"])).iloc[0]))
+            tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val > 0 else "ENTRADA")
+            valor_abs = desp_val if tipo == "SAIDA" else rec_val
+
+            if valor_abs == 0.0:
+                meio_datas = resto[datas[0].end() : datas[1].start()]
+                m_fallback = _RE_MOEDA.search(meio_datas)
+                if m_fallback:
+                    valor_abs = float(
+                        abs(parse_valor_br(pd.Series([m_fallback.group(0)])).iloc[0])
+                    )
 
             linhas.append(
                 {
-                    "numero": m.group("num"),
+                    "numero": numero,
                     "referencia": ref,
-                    "data_dt": parse_datas_seguro(pd.Series([m.group("pgto")])).iloc[0],
+                    "data_dt": parse_datas_seguro(pd.Series([dt_pgto_str])).iloc[0],
                     "tipo": tipo,
                     "is_transferencia": is_transf,
-                    "receita_val": rec_val,
-                    "despesa_val": desp_val,
-                    "forma": m.group("forma").strip(),
-                    "aluno": m.group("aluno").strip(),
+                    "receita_val": float(rec_val),
+                    "despesa_val": float(desp_val),
+                    "forma": cauda,
+                    "aluno": cauda,
                     "valor": float(valor_abs),
                 }
             )
@@ -2445,6 +2487,10 @@ def main() -> None:
                                 "Nenhuma linha de pagamento foi reconhecida no PDF. "
                                 "Verifique se o PDF contém texto selecionável (não escaneado)."
                             )
+                            amostra_pdf = extrair_linhas_brutas_pdf(arquivo_ext, max_linhas=30)
+                            if amostra_pdf:
+                                with st.expander("Prévia bruta do PDF (diagnóstico)"):
+                                    st.code("\n".join(amostra_pdf), language="text")
                         else:
                             if mes_conf != "Todos":
                                 if mes_conf == "Sem data":
