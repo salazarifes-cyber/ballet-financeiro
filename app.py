@@ -665,29 +665,54 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
     reader = PdfReader(io.BytesIO(uploaded_file.getvalue()))
     linhas: list[dict] = []
 
+    prefixos_ref = (
+        "TRANSFERÊNCIA",
+        "TRANSFERENCIA",
+        "POUPANÇA",
+        "POUPANCA",
+        "MENSALIDADE",
+        "PRODUTO LOJA",
+        "ESPETACULO",
+        "ESPETÁCULO",
+        "MATRÍCULA",
+        "MATRICULA",
+        "TAXA",
+        "ACORDO",
+        "AVULSO",
+        "CONVÊNIO",
+        "CONVENIO",
+    )
+
     for page in reader.pages:
         texto = page.extract_text() or ""
         for raw_line in texto.splitlines():
             linha = " ".join(raw_line.split())
-            if not linha or linha.startswith(
-                ("Gerado em:", "Página ", "ESCOLA DE BALLET", "N°", "Registro dos")
-            ):
+            if not linha:
                 continue
 
-            m_num = re.match(r"^(\d{5,})\s+(.*)$", linha)
-            if not m_num:
+            if linha.startswith(
+                (
+                    "Pagamentos para a data",
+                    "Registro dos pagamentos",
+                    "Vencimen Valor",
+                    "Gerado em:",
+                    "-R$ ",
+                )
+            ) or "Saldo Pago:" in linha:
                 continue
 
-            numero = m_num.group(1)
-            resto = m_num.group(2)
-
-            datas = list(_RE_DATA.finditer(resto))
+            datas = list(_RE_DATA.finditer(linha))
             if len(datas) < 2:
                 continue
 
-            ref = resto[: datas[0].start()].strip()
+            ref_inicial = linha[: datas[0].start()].strip()
+            if not ref_inicial.upper().startswith(prefixos_ref) and not re.search(
+                r"\d{5,}", linha
+            ):
+                continue
+
             dt_pgto_str = datas[1].group(0)
-            apos_pgto = resto[datas[1].end() :].strip()
+            apos_pgto = linha[datas[1].end() :].strip()
 
             moedas = list(_RE_MOEDA.finditer(apos_pgto))
             rec_val = 0.0
@@ -703,12 +728,16 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
                 fim_moedas = max(fim_moedas, m_val.end())
 
             cauda = apos_pgto[fim_moedas:].strip()
-            is_transf = bool(_eh_transferencia_texto(pd.Series([ref])).iloc[0])
+            m_num = re.search(r"(\d{5,})\s*$", cauda)
+            numero = m_num.group(1) if m_num else ""
+            forma_aluno = cauda[: m_num.start()].strip() if m_num else cauda
+
+            is_transf = bool(_eh_transferencia_texto(pd.Series([ref_inicial])).iloc[0])
             tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val > 0 else "ENTRADA")
             valor_abs = desp_val if tipo == "SAIDA" else rec_val
 
             if valor_abs == 0.0:
-                meio_datas = resto[datas[0].end() : datas[1].start()]
+                meio_datas = linha[datas[0].end() : datas[1].start()]
                 m_fallback = _RE_MOEDA.search(meio_datas)
                 if m_fallback:
                     valor_abs = float(
@@ -718,14 +747,14 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             linhas.append(
                 {
                     "numero": numero,
-                    "referencia": ref,
+                    "referencia": ref_inicial,
                     "data_dt": parse_datas_seguro(pd.Series([dt_pgto_str])).iloc[0],
                     "tipo": tipo,
                     "is_transferencia": is_transf,
                     "receita_val": float(rec_val),
                     "despesa_val": float(desp_val),
-                    "forma": cauda,
-                    "aluno": cauda,
+                    "forma": forma_aluno,
+                    "aluno": forma_aluno,
                     "valor": float(valor_abs),
                 }
             )
