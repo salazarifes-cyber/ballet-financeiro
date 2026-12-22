@@ -107,13 +107,13 @@ st.set_page_config(
 def validar_senha_regra(senha: str) -> tuple[bool, str]:
     s = senha or ""
     if len(s) < 6:
-        return False, "A senha deve ter pelo menos 6 caracteres (ex.: 12345a)."
+        return False, "A palavra-passe deve ter pelo menos 6 caracteres (ex.: 12345a)."
     if not re.search(r"\d", s):
-        return False, "A senha precisa conter números."
+        return False, "A palavra-passe precisa de conter números."
     if not re.search(r"[^\d\s]", s):
-        return False, "A senha precisa conter pelo menos um caractere não numérico (ex.: letra ou símbolo)."
+        return False, "A palavra-passe precisa de conter pelo menos um carácter não numérico (ex.: letra ou símbolo)."
     if not SENHA_REGEX.match(s):
-        return False, "A senha não pode conter espaços."
+        return False, "A palavra-passe não pode conter espaços."
     return True, ""
 
 
@@ -221,7 +221,7 @@ def get_supabase_authed() -> Client:
                     st.session_state["sb_user_email"] = (getattr(user, "email", "") or "").lower()
                     st.session_state["sb_user_id"] = getattr(user, "id", "")
             except Exception as exc:
-                st.warning(f"Sessão expirada ou inválida; faça login novamente. ({exc})")
+                st.warning(f"Sessão expirada ou inválida; faça início de sessão novamente. ({exc})")
                 sair_sessao()
     return sb
 
@@ -255,7 +255,7 @@ def fazer_login(email: str, senha: str) -> tuple[bool, str]:
         session = getattr(resp, "session", None)
         user = getattr(resp, "user", None)
         if not session or not user:
-            return False, "Não foi possível iniciar sessão. Verifique e-mail e senha."
+            return False, "Não foi possível iniciar sessão. Verifique o e-mail e a palavra-passe."
 
         email_norm = (getattr(user, "email", None) or email.strip()).lower()
         user_meta = getattr(user, "user_metadata", None) or {}
@@ -273,9 +273,9 @@ def fazer_login(email: str, senha: str) -> tuple[bool, str]:
         st.session_state["precisa_trocar_senha"] = verificar_precisa_trocar_senha(
             sb_auth, email_norm, user_meta
         )
-        return True, "Login realizado."
+        return True, "Início de sessão concluído."
     except Exception as exc:
-        return False, f"Falha no login: {exc}"
+        return False, f"Falha no início de sessão: {exc}"
 
 
 def sair_sessao() -> None:
@@ -296,17 +296,17 @@ def sair_sessao() -> None:
 
 def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
     renderizar_cabecalho_marca()
-    st.subheader("Troca de senha obrigatória (primeiro acesso)")
-    st.warning("Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema.")
+    st.subheader("Alteração de palavra-passe obrigatória (primeiro acesso)")
+    st.warning("Entrou com a palavra-passe inicial. Defina uma nova palavra-passe para liberar o sistema.")
     st.caption(
-        "Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 caractere não numérico (sem espaços)."
+        "Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 carácter não numérico (sem espaços)."
     )
 
     with st.form("form_trocar_senha_primeiro_acesso"):
-        nova_senha = st.text_input("Nova senha", type="password")
-        confirmar_senha = st.text_input("Confirmar nova senha", type="password")
+        nova_senha = st.text_input("Nova palavra-passe", type="password")
+        confirmar_senha = st.text_input("Confirmar nova palavra-passe", type="password")
         col1, col2 = st.columns([1, 1])
-        salvar = col1.form_submit_button("Salvar nova senha", type="primary")
+        salvar = col1.form_submit_button("Guardar nova palavra-passe", type="primary")
         sair = col2.form_submit_button("Sair")
 
     if sair:
@@ -314,7 +314,7 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
 
     if salvar:
         if nova_senha != confirmar_senha:
-            st.error("As senhas não conferem.")
+            st.error("As palavras-passe não coincidem.")
             return
         ok, msg = validar_senha_regra(nova_senha)
         if not ok:
@@ -342,15 +342,15 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
                 ).eq("email", email_usuario.lower()).execute()
             except Exception as exc_tbl:
                 st.warning(
-                    f"Senha atualizada no Auth, mas não foi possível atualizar a flag em solicitacoes_acesso: {exc_tbl}"
+                    f"Palavra-passe atualizada no Auth, mas não foi possível atualizar a flag em solicitacoes_acesso: {exc_tbl}"
                 )
             st.session_state["precisa_trocar_senha"] = False
-            st.success("Senha atualizada com sucesso!")
+            st.success("Palavra-passe atualizada com sucesso!")
             st.rerun()
         except Exception as exc:
             st.error(
-                f"Falha ao atualizar senha no Supabase Auth: {exc}. "
-                "Confira a política de senha em Authentication -> Providers -> Email."
+                f"Falha ao atualizar palavra-passe no Supabase Auth: {exc}. "
+                "Confira a política de palavra-passe em Authentication -> Providers -> Email."
             )
 
 
@@ -361,7 +361,7 @@ def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> s
         f"Nome: {nome}\n"
         f"E-mail: {email_solicitante}\n"
         f"Motivo/Função: {motivo or 'Não informado'}\n\n"
-        f"Aprove ou negue na aba Aprovações do sistema."
+        f"Aprove ou negue no separador Aprovações do sistema."
     )
     return f"mailto:{ADMIN_EMAIL}?subject={assunto}&body={corpo}"
 
@@ -373,16 +373,16 @@ def tela_login() -> None:
 
     with tab_login:
         st.subheader("Acesso de Operadores")
-        st.caption("Entre com o e-mail e a senha inicial/aprovada pelo administrador.")
+        st.caption("Entre com o e-mail e a palavra-passe inicial/aprovada pelo administrador.")
 
         with st.form("form_login_supabase"):
             email = st.text_input("E-mail", placeholder="operador@escoladebale.com.br")
-            senha = st.text_input("Senha", type="password")
+            senha = st.text_input("Palavra-passe", type="password")
             entrar = st.form_submit_button("Entrar", type="primary")
 
         if entrar:
             if not email.strip() or not senha:
-                st.warning("Informe e-mail e senha.")
+                st.warning("Informe o e-mail e a palavra-passe.")
                 return
             ok, msg = fazer_login(email, senha)
             if ok:
@@ -391,10 +391,10 @@ def tela_login() -> None:
                 st.error(msg)
 
     with tab_solicitar:
-        st.subheader("Pedido de cadastro / aprovação")
+        st.subheader("Pedido de registo / aprovação")
         st.caption(
             f"O pedido fica registado como PENDENTE e deve ser aprovado por {ADMIN_EMAIL}. "
-            "Após a aprovação, você usará uma senha inicial e precisará trocá-la no 1.º login."
+            "Após a aprovação, usará uma palavra-passe inicial e precisará de alterá-la no 1.º acesso."
         )
 
         with st.form("form_solicitar_acesso"):
@@ -408,7 +408,7 @@ def tela_login() -> None:
             email_clean = email_sol.strip().lower()
             motivo_clean = motivo.strip()
             if not nome_clean or "@" not in email_clean:
-                st.warning("Preencha nome e um e-mail válido.")
+                st.warning("Preencha o nome e um e-mail válido.")
                 return
 
             try:
@@ -801,7 +801,7 @@ def select_com_busca_e_outros(
             label,
             options=lista,
             index=None,
-            placeholder="Digite para buscar ou selecione...",
+            placeholder="Digite para pesquisar ou selecione...",
             accept_new_options=True,
             key=key_select,
         )
@@ -810,7 +810,7 @@ def select_com_busca_e_outros(
             label,
             options=lista,
             index=None,
-            placeholder="Digite para buscar ou selecione...",
+            placeholder="Digite para pesquisar ou selecione...",
             key=key_select,
         )
 
@@ -825,7 +825,7 @@ def select_pesquisavel_opcional(
     label: str,
     opcoes: list[str],
     key_select: str,
-    placeholder: str = "Digite para buscar...",
+    placeholder: str = "Digite para pesquisar...",
 ) -> str | None:
     opcoes_limpas = sorted({o.strip() for o in opcoes if o and o.strip()})
     try:
@@ -1088,20 +1088,20 @@ def renderizar_comparador_sisdanca(
     st.markdown("### Comparar alunas com o SisDança")
     st.caption(
         "Exporte a relação de alunas do SisDança (.csv, .xlsx ou .xls) ou cole os nomes abaixo para "
-        "identificar quem falta cadastrar aqui ou quem está divergente."
+        "identificar quem falta registar aqui ou quem está divergente."
     )
 
     modo_ext = st.radio(
         "Fonte dos nomes do SisDança",
-        ["Upload de planilha (.csv / .xlsx / .xls)", "Colar lista de nomes"],
+        ["Carregamento de ficheiro (.csv / .xlsx / .xls)", "Colar lista de nomes"],
         horizontal=True,
         key="sisdanca_modo_fonte",
     )
 
     nomes_sisdanca: list[str] = []
-    if modo_ext == "Upload de planilha (.csv / .xlsx / .xls)":
+    if modo_ext == "Carregamento de ficheiro (.csv / .xlsx / .xls)":
         arq_sd = st.file_uploader(
-            "Arquivo exportado do SisDança",
+            "Ficheiro exportado do SisDança",
             type=["csv", "xlsx", "xls"],
             key="upload_alunas_sisdanca",
         )
@@ -1109,7 +1109,7 @@ def renderizar_comparador_sisdanca(
             try:
                 df_sd = ler_extrato_upload(arq_sd)
             except Exception as exc:
-                st.error(f"Falha ao ler arquivo do SisDança: {exc}")
+                st.error(f"Falha ao ler ficheiro do SisDança: {exc}")
                 df_sd = pd.DataFrame()
             if not df_sd.empty:
                 cols_sd = list(df_sd.columns)
@@ -1182,7 +1182,7 @@ def renderizar_comparador_sisdanca(
 
     with t_faltam:
         if not so_sisdanca:
-            st.success("Todas as alunas do SisDança já estão cadastradas neste sistema.")
+            st.success("Todas as alunas do SisDança já estão registadas neste sistema.")
         else:
             df_faltam = pd.DataFrame([{"nome_sisdanca": mapa_sd[k]} for k in so_sisdanca])
             st.dataframe(df_faltam, use_container_width=True, hide_index=True)
@@ -1218,7 +1218,7 @@ def renderizar_comparador_sisdanca(
         pd.DataFrame(linhas_exp).to_excel(writer, sheet_name="comparacao_alunas", index=False)
     buf_comp.seek(0)
     st.download_button(
-        label="Baixar comparação SisDança (.xlsx)",
+        label="Transferir comparação SisDança (.xlsx)",
         data=buf_comp,
         file_name="comparacao_alunas_sisdanca.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1340,7 +1340,7 @@ def renderizar_painel_resumo(
             ].copy()
             st.caption(f"Janela: {rotulo_periodo}")
         else:
-            st.caption("Considerando todo o histórico")
+            st.caption("A considerar todo o histórico")
 
     with c_det2:
         if modo_periodo == "Período personalizado":
@@ -1354,7 +1354,7 @@ def renderizar_painel_resumo(
             except TypeError:
                 dt_fim = st.date_input("Data final", value=data_max_base, key="resumo_dt_fim")
             if dt_ini > dt_fim:
-                st.warning("Data inicial maior que a final; ajuste o intervalo.")
+                st.warning("Data inicial superior à final; ajuste o intervalo.")
             else:
                 rotulo_periodo = f"{dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
                 df_filtrado = df_base[
@@ -1420,12 +1420,12 @@ def renderizar_painel_resumo(
                 placeholder="Comece a digitar a descrição...",
             )
         else:
-            st.caption("Mostrando alunas, categorias e descrições juntas")
+            st.caption("A mostrar alunas, categorias e descrições em conjunto")
 
     with f_texto:
         busca_res = (
             st.text_input(
-                "Busca livre (descrição / extra)",
+                "Pesquisa livre (descrição / extra)",
                 placeholder="Ex.: PIX, espetáculo...",
                 key="resumo_busca",
             )
@@ -1614,7 +1614,7 @@ def renderizar_painel_resumo(
         ).to_excel(writer, sheet_name="resumo_lancamentos", index=False)
     buf_res.seek(0)
     st.download_button(
-        label="Baixar resumo filtrado (.xlsx)",
+        label="Transferir resumo filtrado (.xlsx)",
         data=buf_res,
         file_name="resumo_financeiro_ballet.xlsx",
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1707,7 +1707,7 @@ def main() -> None:
             st.subheader("Aprovações de acesso")
             st.caption(
                 f"Pedidos enviados para aprovação de {ADMIN_EMAIL}. "
-                "Ao aprovar, crie o usuário em Supabase Auth com uma senha inicial (ex.: 12345a) e marque 'precisa_trocar_senha' como true."
+                "Ao aprovar, crie o utilizador no Supabase Auth com uma palavra-passe inicial (ex.: 12345a) e marque 'precisa_trocar_senha' como true."
             )
             df_solic = carregar_tabela(sb, "solicitacoes_acesso", opcional=True)
             if df_solic.empty:
@@ -1733,7 +1733,7 @@ def main() -> None:
                             }
                         ).eq("id", req_id).execute()
                         st.success(
-                            f"Aprovado: {req.get('email')}. Crie a senha inicial no Supabase Auth."
+                            f"Aprovado: {req.get('email')}. Crie a palavra-passe inicial no Supabase Auth."
                         )
                         st.rerun()
                     if col_c.button("Negar", key=f"negar_{req_id}"):
@@ -1835,7 +1835,7 @@ def main() -> None:
                 except TypeError:
                     data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
-                if st.button("Salvar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
+                if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                     nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
                     payload: dict[str, object] = {
                         "data": data_ref.strftime("%Y-%m-%d"),
@@ -1888,7 +1888,7 @@ def main() -> None:
                         )
                         st.session_state["lanc_form_seq"] = seq + 1
                         st.session_state["lanc_feedback"] = (
-                            f"Lançamento salvo ({data_ref.strftime('%d/%m/%Y')})."
+                            f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')})."
                         )
                         st.cache_data.clear()
                         st.rerun()
@@ -1896,7 +1896,7 @@ def main() -> None:
                         st.error(f"Falha ao inserir: {exc}")
 
             if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-                with st.expander("Editar ou excluir lançamento (busca por ID)", expanded=False):
+                with st.expander("Editar ou excluir lançamento (pesquisa por ID)", expanded=False):
                     mapa_lanc: dict[int, dict] = {}
                     for _, row in df_lancamentos.iterrows():
                         if pd.notna(row.get("id")):
@@ -2000,7 +2000,7 @@ def main() -> None:
                         nova_desc_erro = desc_erro_atual
 
                         if eh_admin:
-                            st.markdown("**Controle administrativo (somente admin)**")
+                            st.markdown("**Controlo administrativo (apenas admin)**")
                             ca1, ca2 = st.columns(2)
                             with ca1:
                                 opts_s = list(
@@ -2008,20 +2008,20 @@ def main() -> None:
                                 )
                                 idx_s = opts_s.index(status_atual) if status_atual in opts_s else 0
                                 novo_status = st.selectbox(
-                                    "Status (OK = verde / ERRO = vermelho / LANÇADO = salmão)",
+                                    "Estado (OK = verde / ERRO = vermelho / LANÇADO = salmão)",
                                     opts_s,
                                     index=idx_s,
                                     key=f"edit_lanc_status_{lanc_id_busca}",
                                 )
                                 if novo_status == "OK":
-                                    st.markdown(":green[**Status selecionado: OK**]")
+                                    st.markdown(":green[**Estado selecionado: OK**]")
                                 elif novo_status == "ERRO":
-                                    st.markdown(":red[**Status selecionado: ERRO**]")
+                                    st.markdown(":red[**Estado selecionado: ERRO**]")
                                 elif novo_status in {"LANÇADO", "LANCADO"}:
                                     st.markdown(
                                         "<span style='background-color:#ffa07a;color:#4a150b;"
                                         "padding:2px 8px;border-radius:4px;font-weight:700;'>"
-                                        "Status selecionado: LANÇADO</span>",
+                                        "Estado selecionado: LANÇADO</span>",
                                         unsafe_allow_html=True,
                                     )
                             with ca2:
@@ -2070,7 +2070,7 @@ def main() -> None:
                                     payload_upd["conferencia"] = novo_status
                                     payload_upd["descricao_erro"] = nova_desc_erro.strip() or None
                                     if status_atual != novo_status:
-                                        diffs.append(f"status: {status_atual} -> {novo_status}")
+                                        diffs.append(f"estado: {status_atual} -> {novo_status}")
                                     if desc_erro_atual.strip() != (nova_desc_erro.strip() or ""):
                                         diffs.append(
                                             f"descrição_erro: '{desc_erro_atual.strip()}' -> '{nova_desc_erro.strip()}'"
@@ -2097,7 +2097,7 @@ def main() -> None:
                                             usuario=usuario_atual,
                                             resumo_alteracoes="; ".join(diffs)
                                             if diffs
-                                            else "Salvo sem alteração de campos",
+                                            else "Guardado sem alteração de campos",
                                         )
                                         st.session_state["lanc_feedback"] = (
                                             f"Lançamento #{lanc_id_busca} atualizado."
@@ -2137,7 +2137,7 @@ def main() -> None:
                                                 titulo_snapshot=titulo_snap,
                                                 acao="EXCLUIR",
                                                 usuario=usuario_atual,
-                                                resumo_alteracoes="Registro excluído definitivamente",
+                                                resumo_alteracoes="Registo excluído definitivamente",
                                             )
                                             st.session_state["lanc_feedback"] = (
                                                 f"Lançamento #{lanc_id_busca} excluído."
@@ -2147,13 +2147,13 @@ def main() -> None:
                                     except Exception as exc:
                                         st.error(f"Falha ao excluir: {exc}")
 
-            with st.expander("Histórico de modificações (buscar por ID ou título)"):
+            with st.expander("Histórico de modificações (pesquisar por ID ou título)"):
                 if df_auditoria.empty:
-                    st.info("Ainda não há registros de auditoria (ou a tabela ainda não foi criada).")
+                    st.info("Ainda não há registos de auditoria (ou a tabela ainda não foi criada).")
                 else:
                     busca_hist = (
                         st.text_input(
-                            "Buscar no histórico (ID, nome da aluna, descrição ou usuário)",
+                            "Pesquisar no histórico (ID, nome da aluna, descrição ou utilizador)",
                             key="filtro_hist_busca",
                         )
                         .strip()
@@ -2199,7 +2199,7 @@ def main() -> None:
                     df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
                     st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True)
 
-            st.markdown("### Buscar lançamentos")
+            st.markdown("### Pesquisar lançamentos")
             df_view = df_lancamentos.copy()
             if not df_view.empty:
                 nomes_resolvidos = [
@@ -2249,7 +2249,7 @@ def main() -> None:
                 with f4:
                     busca_aluna = (
                         st.text_input(
-                            "Buscar aluna",
+                            "Pesquisar aluna",
                             placeholder="Ex.: Maria, Outro...",
                             key="filtro_lanc_aluna",
                         )
@@ -2259,7 +2259,7 @@ def main() -> None:
 
                 busca_txt = (
                     st.text_input(
-                        "Buscar descrição / categoria",
+                        "Pesquisar descrição / categoria",
                         placeholder="Ex.: ESPETACULO, PIX, TELAO...",
                         key="filtro_lanc_busca",
                     )
@@ -2306,20 +2306,20 @@ def main() -> None:
         elif pagina == "Inserir aluna":
             st.subheader("Inserir aluna")
 
-            with st.expander("Cadastrar aluna", expanded=True):
+            with st.expander("Registar aluna", expanded=True):
                 nome = st.text_input("Nome da aluna")
                 ativa = st.checkbox("Ativa", value=True)
-                if st.button("Salvar aluna", type="primary"):
+                if st.button("Guardar aluna", type="primary"):
                     if not nome.strip():
                         st.warning("Informe o nome da aluna.")
                     else:
                         try:
                             sb.table("alunas").insert({"nome": nome.strip(), "ativa": ativa}).execute()
-                            st.success("Aluna cadastrada.")
+                            st.success("Aluna registada.")
                             st.cache_data.clear()
                             st.rerun()
                         except Exception as exc:
-                            st.error(f"Falha ao cadastrar: {exc}")
+                            st.error(f"Falha ao registar: {exc}")
 
             if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
                 with st.expander("Excluir aluna", expanded=False):
@@ -2332,7 +2332,7 @@ def main() -> None:
                         "Escolha a aluna para excluir",
                         options=list(opcoes_alunas_exc.keys()),
                         index=None,
-                        placeholder="Digite para buscar...",
+                        placeholder="Digite para pesquisar...",
                         key="exc_aluna_select",
                     )
                     if rotulo_aluna_exc:
@@ -2343,8 +2343,8 @@ def main() -> None:
                             qtd_lanc_aluna = int((ids_l == aluna_id_exc).sum())
                         if qtd_lanc_aluna > 0:
                             st.warning(
-                                f"Esta aluna possui {qtd_lanc_aluna} lançamento(s) vinculado(s). "
-                                "Se o banco bloquear FK, remova ou reatribua os lançamentos antes."
+                                f"Esta aluna possui {qtd_lanc_aluna} lançamento(s) associado(s). "
+                                "Se a base de dados bloquear FK, remova ou reatribua os lançamentos antes."
                             )
                         conf_aluna = st.checkbox(
                             "Confirmar exclusão definitiva da aluna",
@@ -2372,7 +2372,7 @@ def main() -> None:
                                             titulo_snapshot=rotulo_aluna_exc,
                                             acao="EXCLUIR_ALUNA",
                                             usuario=usuario_atual,
-                                            resumo_alteracoes="Aluna excluída do cadastro",
+                                            resumo_alteracoes="Aluna excluída do registo",
                                         )
                                         st.success("Aluna excluída.")
                                         st.cache_data.clear()
@@ -2382,7 +2382,7 @@ def main() -> None:
 
             renderizar_comparador_sisdanca(df_alunas_sistema=df_alunas, sb=sb)
 
-            st.markdown("### Alunas cadastradas")
+            st.markdown("### Alunas registadas")
             st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
 
         elif pagina == "Inserir categoria":
@@ -2391,7 +2391,7 @@ def main() -> None:
             with st.expander("Nova categoria", expanded=True):
                 nome_cat = st.text_input("Nome da categoria")
                 tipo_cat = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
-                if st.button("Salvar categoria", type="primary"):
+                if st.button("Guardar categoria", type="primary"):
                     if not nome_cat.strip():
                         st.warning("Informe o nome da categoria.")
                     else:
@@ -2399,11 +2399,11 @@ def main() -> None:
                             sb.table("categorias").insert(
                                 {"nome": nome_cat.strip(), "tipo": tipo_cat}
                             ).execute()
-                            st.success("Categoria salva.")
+                            st.success("Categoria guardada.")
                             st.cache_data.clear()
                             st.rerun()
                         except Exception as exc:
-                            st.error(f"Falha ao salvar: {exc}")
+                            st.error(f"Falha ao guardar: {exc}")
 
             if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
                 with st.expander("Excluir categoria", expanded=False):
@@ -2416,7 +2416,7 @@ def main() -> None:
                         "Escolha a categoria para excluir",
                         options=list(opcoes_cat_exc.keys()),
                         index=None,
-                        placeholder="Digite para buscar...",
+                        placeholder="Digite para pesquisar...",
                         key="exc_cat_select",
                     )
                     if rotulo_cat_exc:
@@ -2427,8 +2427,8 @@ def main() -> None:
                             qtd_lanc_cat = int((ids_c == cat_id_exc).sum())
                         if qtd_lanc_cat > 0:
                             st.warning(
-                                f"Esta categoria possui {qtd_lanc_cat} lançamento(s) vinculado(s). "
-                                "Se o banco bloquear FK, reatribua os lançamentos antes."
+                                f"Esta categoria possui {qtd_lanc_cat} lançamento(s) associado(s). "
+                                "Se a base de dados bloquear FK, reatribua os lançamentos antes."
                             )
                         conf_cat = st.checkbox(
                             "Confirmar exclusão definitiva da categoria",
@@ -2456,7 +2456,7 @@ def main() -> None:
                                             titulo_snapshot=rotulo_cat_exc,
                                             acao="EXCLUIR_CATEGORIA",
                                             usuario=usuario_atual,
-                                            resumo_alteracoes="Categoria excluída do cadastro",
+                                            resumo_alteracoes="Categoria excluída do registo",
                                         )
                                         st.success("Categoria excluída.")
                                         st.cache_data.clear()
@@ -2464,7 +2464,7 @@ def main() -> None:
                                 except Exception as exc:
                                     st.error(f"Falha ao excluir categoria: {exc}")
 
-            st.markdown("### Categorias cadastradas")
+            st.markdown("### Categorias registadas")
             st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
 
         elif pagina == "Conferência":
@@ -2481,7 +2481,7 @@ def main() -> None:
             with tab1:
                 st.write(
                     "Escolha o mês/ano e envie o relatório PDF (`pagamento_por_dia.pdf`) "
-                    "ou planilha (.csv, .xlsx ou .xls) para comparar."
+                    "ou folha de cálculo (.csv, .xlsx ou .xls) para comparar."
                 )
                 meses_conf = (
                     obter_opcoes_mes_ano(df_lancamentos["data"])
@@ -2495,7 +2495,7 @@ def main() -> None:
                 with col_f2:
                     busca_aluna_conf = (
                         st.text_input(
-                            "Buscar aluna na conferência",
+                            "Pesquisar aluna na conferência",
                             placeholder="Ex.: Maria, Outro...",
                             key="conf_busca_aluna",
                         )
@@ -2504,7 +2504,7 @@ def main() -> None:
                     )
 
                 arquivo_ext = st.file_uploader(
-                    "Relatório PDF ou Extrato / Planilha para comparar",
+                    "Relatório PDF ou Extrato / Folha para comparar",
                     type=["pdf", "csv", "xlsx", "xls"],
                     key="upload_extrato_sisbank",
                 )
@@ -2540,7 +2540,7 @@ def main() -> None:
                         if df_pdf.empty:
                             st.warning(
                                 "Nenhuma linha de pagamento foi reconhecida no PDF. "
-                                "Verifique se o PDF contém texto selecionável (não escaneado)."
+                                "Verifique se o PDF contém texto selecionável (não digitalizado)."
                             )
                             amostra_pdf = extrair_linhas_brutas_pdf(arquivo_ext, max_linhas=30)
                             if amostra_pdf:
@@ -2573,6 +2573,11 @@ def main() -> None:
                                     + " "
                                     + df_pdf["forma"].fillna("").astype(str)
                                 )
+                                | df_pdf["referencia"]
+                                .fillna("")
+                                .astype(str)
+                                .str.upper()
+                                .str.contains("TRANSF", regex=False)
                             )
                             df_pdf_op = df_pdf[~mask_pdf_transf].copy()
                             df_pdf_transf = df_pdf[mask_pdf_transf].copy()
@@ -2702,17 +2707,12 @@ def main() -> None:
                                     hide_index=True,
                                 )
 
+                            # Transferências do PDF ficam fora da conferência operacional (não são lançadas no sistema)
                             tr_ent_pdf = _agrupar_por_data_dt(
                                 df_pdf_transf[df_pdf_transf["receita_val"] > 0], "receita_val"
                             )
                             tr_sai_pdf = _agrupar_por_data_dt(
                                 df_pdf_transf[df_pdf_transf["despesa_val"] > 0], "despesa_val"
-                            )
-                            tr_ent_sis = _agrupar_por_data_dt(
-                                df_sis_transf[df_sis_transf["_tipo"] == "ENTRADA"], "_val"
-                            )
-                            tr_sai_sis = _agrupar_por_data_dt(
-                                df_sis_transf[df_sis_transf["_tipo"] == "SAIDA"], "_val"
                             )
 
                             resumo_transf = (
@@ -2720,8 +2720,6 @@ def main() -> None:
                                     {
                                         "transf_entrada_pdf": tr_ent_pdf,
                                         "transf_saida_pdf": tr_sai_pdf,
-                                        "transf_entrada_sis": tr_ent_sis,
-                                        "transf_saida_sis": tr_sai_sis,
                                     }
                                 )
                                 .fillna(0.0)
@@ -2730,7 +2728,7 @@ def main() -> None:
                             if "index" in resumo_transf.columns and "data_dt" not in resumo_transf.columns:
                                 resumo_transf = resumo_transf.rename(columns={"index": "data_dt"})
 
-                            st.markdown("### Transferências do dia (resumo separado)")
+                            st.markdown("### Transferências do dia (ignoradas na conferência)")
                             if resumo_transf.empty or "data_dt" not in resumo_transf.columns:
                                 st.info("Nenhuma transferência encontrada no período selecionado.")
                             else:
@@ -2739,13 +2737,7 @@ def main() -> None:
                                 )
                                 resumo_transf = resumo_transf.sort_values("data_dt")
                                 resumo_transf["data"] = resumo_transf["data_dt"].dt.strftime("%d/%m/%Y")
-                                cols_tr = [
-                                    "data",
-                                    "transf_entrada_pdf",
-                                    "transf_saida_pdf",
-                                    "transf_entrada_sis",
-                                    "transf_saida_sis",
-                                ]
+                                cols_tr = ["data", "transf_entrada_pdf", "transf_saida_pdf"]
                                 df_resumo_transf_export = resumo_transf[cols_tr].copy()
                                 st.dataframe(
                                     formatar_df_br(df_resumo_transf_export),
@@ -2798,7 +2790,7 @@ def main() -> None:
                         try:
                             df_ext = ler_extrato_upload(arquivo_ext)
                         except Exception as exc:
-                            st.error(f"Falha ao ler o arquivo: {exc}")
+                            st.error(f"Falha ao ler o ficheiro: {exc}")
                             df_ext = pd.DataFrame()
 
                         if not df_ext.empty:
@@ -2977,7 +2969,7 @@ def main() -> None:
             buffer.seek(0)
 
             st.download_button(
-                label="Baixar conferência (.xlsx)",
+                label="Transferir conferência (.xlsx)",
                 data=buffer,
                 file_name="ballet_financeiro_conferencia.xlsx",
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
