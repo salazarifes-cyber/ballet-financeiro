@@ -461,6 +461,12 @@ def normalizar_nome_chave(valor: object) -> str:
     return txt
 
 
+def _remover_acentos_lower(texto: str) -> str:
+    txt = unicodedata.normalize("NFKD", str(texto or ""))
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", txt).strip().lower()
+
+
 def parse_datas_seguro(serie: pd.Series) -> pd.Series:
     s = serie.where(serie.notna(), other="").astype(str).str.strip()
     s = s.str.slice(0, 10)
@@ -745,9 +751,21 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             numero = m_num.group(1) if m_num else ""
             forma_aluno = cauda[: m_num.start()].strip() if m_num else cauda
 
+            texto_norm = _remover_acentos_lower(f"{ref_inicial} {forma_aluno}")
             is_transf = bool(
-                _eh_transferencia_texto(pd.Series([f"{ref_inicial} {forma_aluno}"])).iloc[0]
+                _eh_transferencia_texto(pd.Series([texto_norm])).iloc[0]
+                or "transf" in texto_norm
             )
+
+            # Em alguns PDFs do SisDança, saídas aparecem sem o sinal '-' colado no R$,
+            # mas com indicativo explícito de saída/despesa/cartão/pagamento.
+            sinal_saida_texto = bool(
+                re.search(r"\b(saida|despesa|debito|pagamento|pagto|estorno)\b", texto_norm)
+            )
+            if desp_val == 0.0 and rec_val > 0.0 and not is_transf and sinal_saida_texto:
+                desp_val = rec_val
+                rec_val = 0.0
+
             tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val > 0 else "ENTRADA")
             valor_abs = desp_val if tipo == "SAIDA" else rec_val
 
@@ -2707,7 +2725,6 @@ def main() -> None:
                                     hide_index=True,
                                 )
 
-                            # Transferências do PDF ficam fora da conferência operacional (não são lançadas no sistema)
                             tr_ent_pdf = _agrupar_por_data_dt(
                                 df_pdf_transf[df_pdf_transf["receita_val"] > 0], "receita_val"
                             )
@@ -2745,10 +2762,28 @@ def main() -> None:
                                     hide_index=True,
                                 )
 
-                            with st.expander("Diagnóstico de transferências filtradas"):
+                            with st.expander("Diagnóstico de linhas operacionais do PDF e transferências"):
                                 c_d1, c_d2 = st.columns(2)
                                 with c_d1:
-                                    st.caption(f"PDF removidas: {len(df_pdf_transf)}")
+                                    st.caption(f"PDF operacionais: {len(df_pdf_op)}")
+                                    if not df_pdf_op.empty:
+                                        st.dataframe(
+                                            df_pdf_op[
+                                                [
+                                                    "data_dt",
+                                                    "tipo",
+                                                    "referencia",
+                                                    "forma",
+                                                    "receita_val",
+                                                    "despesa_val",
+                                                    "valor",
+                                                ]
+                                            ],
+                                            use_container_width=True,
+                                            hide_index=True,
+                                        )
+                                with c_d2:
+                                    st.caption(f"PDF transferências removidas: {len(df_pdf_transf)}")
                                     if not df_pdf_transf.empty:
                                         st.dataframe(
                                             df_pdf_transf[
@@ -2760,28 +2795,6 @@ def main() -> None:
                                                     "despesa_val",
                                                 ]
                                             ],
-                                            use_container_width=True,
-                                            hide_index=True,
-                                        )
-                                with c_d2:
-                                    st.caption(f"Sistema removidas: {len(df_sis_transf)}")
-                                    if not df_sis_transf.empty:
-                                        cols_diag = [
-                                            c
-                                            for c in (
-                                                "id",
-                                                "data",
-                                                "tipo",
-                                                "origem",
-                                                "forma_pagamento",
-                                                "categoria",
-                                                "descricao",
-                                                "valor",
-                                            )
-                                            if c in df_sis_transf.columns
-                                        ]
-                                        st.dataframe(
-                                            df_sis_transf[cols_diag],
                                             use_container_width=True,
                                             hide_index=True,
                                         )
