@@ -650,7 +650,10 @@ def _eh_transferencia_texto(serie: pd.Series) -> pd.Series:
         )
         .str.strip()
     )
-    return txt.str.contains(r"(?:transfer|saque|resgate)", regex=True)
+    return txt.str.contains(
+        r"\b(transferencia|transferencias|transf\.?|ted|doc|resgate|aplicacao)\b|sisbank\s*/\s*saque",
+        regex=True,
+    )
 
 
 def extrair_linhas_brutas_pdf(uploaded_file, max_linhas: int = 40) -> list[str]:
@@ -2749,6 +2752,47 @@ def main() -> None:
                                     use_container_width=True,
                                     hide_index=True,
                                 )
+
+                            with st.expander("Diagnóstico de transferências filtradas"):
+                                c_d1, c_d2 = st.columns(2)
+                                with c_d1:
+                                    st.caption(f"PDF removidas: {len(df_pdf_transf)}")
+                                    if not df_pdf_transf.empty:
+                                        st.dataframe(
+                                            df_pdf_transf[
+                                                [
+                                                    "data_dt",
+                                                    "referencia",
+                                                    "forma",
+                                                    "receita_val",
+                                                    "despesa_val",
+                                                ]
+                                            ],
+                                            use_container_width=True,
+                                            hide_index=True,
+                                        )
+                                with c_d2:
+                                    st.caption(f"Sistema removidas: {len(df_sis_transf)}")
+                                    if not df_sis_transf.empty:
+                                        cols_diag = [
+                                            c
+                                            for c in (
+                                                "id",
+                                                "data",
+                                                "tipo",
+                                                "origem",
+                                                "forma_pagamento",
+                                                "categoria",
+                                                "descricao",
+                                                "valor",
+                                            )
+                                            if c in df_sis_transf.columns
+                                        ]
+                                        st.dataframe(
+                                            df_sis_transf[cols_diag],
+                                            use_container_width=True,
+                                            hide_index=True,
+                                        )
 
                     else:
                         try:
