@@ -8,11 +8,13 @@ import time
 import unicodedata
 import urllib.parse
 from datetime import datetime, timezone
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
+from PIL import Image
 from supabase import Client, create_client
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
@@ -41,9 +43,48 @@ PALETA_PIZZA = [
     "#6c757d",
 ]
 
+_BASE_DIR = Path(__file__).resolve().parent
+CAMINHOS_LOGO = [
+    _BASE_DIR / "assets" / "logo_escola.jpg",
+    _BASE_DIR / "assets" / "logo_escola.png",
+    _BASE_DIR / "assets" / "logo_escola.webp",
+    _BASE_DIR / "assets" / "assets/logo_escola.jpg",
+    _BASE_DIR / "assets/logo_escola.jpg",
+]
+
+
+def obter_logo_escola() -> Image.Image | None:
+    for caminho in CAMINHOS_LOGO:
+        if caminho.exists() and caminho.is_file():
+            try:
+                with Image.open(caminho) as img:
+                    img.verify()
+                return Image.open(caminho)
+            except Exception:
+                continue
+    return None
+
+
+def renderizar_cabecalho_marca(subtitulo: str | None = None) -> None:
+    logo_img = obter_logo_escola()
+    if logo_img is not None:
+        col_logo, col_titulo = st.columns([0.14, 0.86], vertical_alignment="center")
+        with col_logo:
+            st.image(logo_img, use_container_width=True)
+        with col_titulo:
+            st.title(TITULO_APP)
+            if subtitulo:
+                st.caption(subtitulo)
+    else:
+        st.title(TITULO_APP)
+        if subtitulo:
+            st.caption(subtitulo)
+
+
+_logo_cfg = obter_logo_escola()
 st.set_page_config(
     page_title="Financeiro Ballet - Pollydiana Salazar",
-    page_icon="🩰",
+    page_icon=_logo_cfg if _logo_cfg is not None else "🩰",
     layout="wide",
 )
 
@@ -239,7 +280,7 @@ def sair_sessao() -> None:
 
 
 def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
-    st.title(TITULO_APP)
+    renderizar_cabecalho_marca()
     st.subheader("Troca de senha obrigatória (primeiro acesso)")
     st.warning("Você entrou com a senha inicial. Defina uma nova senha para liberar o sistema.")
     st.caption(
@@ -311,7 +352,7 @@ def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> s
 
 
 def tela_login() -> None:
-    st.title(TITULO_APP)
+    renderizar_cabecalho_marca()
 
     tab_login, tab_solicitar = st.tabs(["Entrar", "Solicitar acesso"])
 
@@ -1438,8 +1479,6 @@ def main() -> None:
             tela_troca_senha_obrigatoria(sb, usuario_atual)
             return
 
-        st.title(TITULO_APP)
-
         if "lanc_form_seq" not in st.session_state:
             st.session_state["lanc_form_seq"] = 0
 
@@ -1454,6 +1493,9 @@ def main() -> None:
             menu_paginas.append("Aprovações")
 
         with st.sidebar:
+            logo_sidebar = obter_logo_escola()
+            if logo_sidebar is not None:
+                st.image(logo_sidebar, use_container_width=True)
             st.header("Sessão")
             st.write(f"**Operador:** {usuario_atual}")
             if st.button("Sair", use_container_width=True):
@@ -1465,6 +1507,8 @@ def main() -> None:
             if st.button("Atualizar dados", use_container_width=True):
                 st.cache_data.clear()
                 st.rerun()
+
+        renderizar_cabecalho_marca()
 
         try:
             df_alunas = carregar_tabela(sb, "alunas")
