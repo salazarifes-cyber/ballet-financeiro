@@ -639,8 +639,18 @@ def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
 
 
 def _eh_transferencia_texto(serie: pd.Series) -> pd.Series:
-    txt = serie.fillna("").astype(str).str.lower().str.strip()
-    return txt.str.contains("transfer", regex=False)
+    txt = (
+        serie.fillna("")
+        .astype(str)
+        .str.lower()
+        .map(
+            lambda s: "".join(
+                ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
+            )
+        )
+        .str.strip()
+    )
+    return txt.str.contains(r"(?:transfer|saque|resgate)", regex=True)
 
 
 def extrair_linhas_brutas_pdf(uploaded_file, max_linhas: int = 40) -> list[str]:
@@ -732,7 +742,9 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             numero = m_num.group(1) if m_num else ""
             forma_aluno = cauda[: m_num.start()].strip() if m_num else cauda
 
-            is_transf = bool(_eh_transferencia_texto(pd.Series([ref_inicial])).iloc[0])
+            is_transf = bool(
+                _eh_transferencia_texto(pd.Series([f"{ref_inicial} {forma_aluno}"])).iloc[0]
+            )
             tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val > 0 else "ENTRADA")
             valor_abs = desp_val if tipo == "SAIDA" else rec_val
 
@@ -760,6 +772,17 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             )
 
     return pd.DataFrame(linhas)
+
+
+def _agrupar_por_data_dt(df: pd.DataFrame, col_val: str) -> pd.Series:
+    if df.empty or "data_dt" not in df.columns:
+        return pd.Series(dtype=float, name=col_val)
+    d_valid = df[df["data_dt"].notna()]
+    if d_valid.empty:
+        return pd.Series(dtype=float, name=col_val)
+    s = d_valid.groupby("data_dt")[col_val].sum()
+    s.index.name = "data_dt"
+    return s
 
 
 def select_com_busca_e_outros(
@@ -2538,7 +2561,16 @@ def main() -> None:
                                     .str.contains(busca_aluna_conf, regex=False)
                                 ].copy()
 
-                            mask_pdf_transf = _eh_transferencia_texto(df_pdf["referencia"])
+                            mask_pdf_transf = (
+                                df_pdf.get("is_transferencia", pd.Series(False, index=df_pdf.index))
+                                .fillna(False)
+                                .astype(bool)
+                                | _eh_transferencia_texto(
+                                    df_pdf["referencia"].fillna("").astype(str)
+                                    + " "
+                                    + df_pdf["forma"].fillna("").astype(str)
+                                )
+                            )
                             df_pdf_op = df_pdf[~mask_pdf_transf].copy()
                             df_pdf_transf = df_pdf[mask_pdf_transf].copy()
 
@@ -2589,6 +2621,10 @@ def main() -> None:
                                     + df_sis.get("descricao", pd.Series("", index=df_sis.index))
                                     .fillna("")
                                     .astype(str)
+                                    + " "
+                                    + df_sis.get("forma_pagamento", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
                                 )
                                 mask_sis_transf = _eh_transferencia_texto(txt_sis_ref)
                                 df_sis_op = df_sis[~mask_sis_transf].copy()
@@ -2597,17 +2633,17 @@ def main() -> None:
                                 df_sis_op = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
                                 df_sis_transf = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
 
-                            ent_pdf = df_pdf_op[df_pdf_op["tipo"] == "ENTRADA"].groupby("data_dt")["valor"].sum()
-                            sai_pdf = df_pdf_op[df_pdf_op["tipo"] == "SAIDA"].groupby("data_dt")["valor"].sum()
-                            ent_sis = (
-                                df_sis_op[df_sis_op["_tipo"] == "ENTRADA"].groupby("data_dt")["_val"].sum()
-                                if not df_sis_op.empty
-                                else pd.Series(dtype=float)
+                            ent_pdf = _agrupar_por_data_dt(
+                                df_pdf_op[df_pdf_op["tipo"] == "ENTRADA"], "valor"
                             )
-                            sai_sis = (
-                                df_sis_op[df_sis_op["_tipo"] == "SAIDA"].groupby("data_dt")["_val"].sum()
-                                if not df_sis_op.empty
-                                else pd.Series(dtype=float)
+                            sai_pdf = _agrupar_por_data_dt(
+                                df_pdf_op[df_pdf_op["tipo"] == "SAIDA"], "valor"
+                            )
+                            ent_sis = _agrupar_por_data_dt(
+                                df_sis_op[df_sis_op["_tipo"] == "ENTRADA"], "_val"
+                            )
+                            sai_sis = _agrupar_por_data_dt(
+                                df_sis_op[df_sis_op["_tipo"] == "SAIDA"], "_val"
                             )
 
                             comp_op = (
@@ -2621,68 +2657,59 @@ def main() -> None:
                                 )
                                 .fillna(0.0)
                                 .reset_index()
-                                .sort_values("data_dt")
                             )
-                            comp_op["dif_ent"] = comp_op["ent_sis"] - comp_op["ent_pdf"]
-                            comp_op["dif_sai"] = comp_op["sai_sis"] - comp_op["sai_pdf"]
-                            comp_op["dif_liq"] = (
-                                comp_op["ent_sis"] - comp_op["sai_sis"]
-                            ) - (comp_op["ent_pdf"] - comp_op["sai_pdf"])
-                            comp_op["status"] = np.where(
-                                (comp_op["dif_ent"].abs() <= tol_valor)
-                                & (comp_op["dif_sai"].abs() <= tol_valor),
-                                "OK",
-                                "DIVERGENTE",
-                            )
-                            comp_op["data"] = comp_op["data_dt"].dt.strftime("%d/%m/%Y")
+                            if "index" in comp_op.columns and "data_dt" not in comp_op.columns:
+                                comp_op = comp_op.rename(columns={"index": "data_dt"})
 
-                            cols_comp = [
-                                "data",
-                                "ent_pdf",
-                                "ent_sis",
-                                "dif_ent",
-                                "sai_pdf",
-                                "sai_sis",
-                                "dif_sai",
-                                "dif_liq",
-                                "status",
-                            ]
-                            df_comp_op_export = comp_op[cols_comp].copy()
+                            if comp_op.empty or "data_dt" not in comp_op.columns:
+                                st.info("Sem linhas operacionais para comparar no período.")
+                            else:
+                                comp_op["data_dt"] = pd.to_datetime(comp_op["data_dt"], errors="coerce")
+                                comp_op = comp_op.sort_values("data_dt")
+                                comp_op["dif_ent"] = comp_op["ent_sis"] - comp_op["ent_pdf"]
+                                comp_op["dif_sai"] = comp_op["sai_sis"] - comp_op["sai_pdf"]
+                                comp_op["dif_liq"] = (
+                                    comp_op["ent_sis"] - comp_op["sai_sis"]
+                                ) - (comp_op["ent_pdf"] - comp_op["sai_pdf"])
+                                comp_op["status"] = np.where(
+                                    (comp_op["dif_ent"].abs() <= tol_valor)
+                                    & (comp_op["dif_sai"].abs() <= tol_valor),
+                                    "OK",
+                                    "DIVERGENTE",
+                                )
+                                comp_op["data"] = comp_op["data_dt"].dt.strftime("%d/%m/%Y")
 
-                            st.markdown("### Conferência diária operacional (sem transferências)")
-                            st.dataframe(
-                                formatar_df_br(df_comp_op_export),
-                                use_container_width=True,
-                                hide_index=True,
-                            )
+                                cols_comp = [
+                                    "data",
+                                    "ent_pdf",
+                                    "ent_sis",
+                                    "dif_ent",
+                                    "sai_pdf",
+                                    "sai_sis",
+                                    "dif_sai",
+                                    "dif_liq",
+                                    "status",
+                                ]
+                                df_comp_op_export = comp_op[cols_comp].copy()
 
-                            tr_ent_pdf = (
-                                df_pdf_transf[df_pdf_transf["receita_val"] > 0]
-                                .groupby("data_dt")["receita_val"]
-                                .sum()
-                                if not df_pdf_transf.empty
-                                else pd.Series(dtype=float)
+                                st.markdown("### Conferência diária operacional (sem transferências)")
+                                st.dataframe(
+                                    formatar_df_br(df_comp_op_export),
+                                    use_container_width=True,
+                                    hide_index=True,
+                                )
+
+                            tr_ent_pdf = _agrupar_por_data_dt(
+                                df_pdf_transf[df_pdf_transf["receita_val"] > 0], "receita_val"
                             )
-                            tr_sai_pdf = (
-                                df_pdf_transf[df_pdf_transf["despesa_val"] > 0]
-                                .groupby("data_dt")["despesa_val"]
-                                .sum()
-                                if not df_pdf_transf.empty
-                                else pd.Series(dtype=float)
+                            tr_sai_pdf = _agrupar_por_data_dt(
+                                df_pdf_transf[df_pdf_transf["despesa_val"] > 0], "despesa_val"
                             )
-                            tr_ent_sis = (
-                                df_sis_transf[df_sis_transf["_tipo"] == "ENTRADA"]
-                                .groupby("data_dt")["_val"]
-                                .sum()
-                                if not df_sis_transf.empty
-                                else pd.Series(dtype=float)
+                            tr_ent_sis = _agrupar_por_data_dt(
+                                df_sis_transf[df_sis_transf["_tipo"] == "ENTRADA"], "_val"
                             )
-                            tr_sai_sis = (
-                                df_sis_transf[df_sis_transf["_tipo"] == "SAIDA"]
-                                .groupby("data_dt")["_val"]
-                                .sum()
-                                if not df_sis_transf.empty
-                                else pd.Series(dtype=float)
+                            tr_sai_sis = _agrupar_por_data_dt(
+                                df_sis_transf[df_sis_transf["_tipo"] == "SAIDA"], "_val"
                             )
 
                             resumo_transf = (
@@ -2696,13 +2723,18 @@ def main() -> None:
                                 )
                                 .fillna(0.0)
                                 .reset_index()
-                                .sort_values("data_dt")
                             )
+                            if "index" in resumo_transf.columns and "data_dt" not in resumo_transf.columns:
+                                resumo_transf = resumo_transf.rename(columns={"index": "data_dt"})
 
                             st.markdown("### Transferências do dia (resumo separado)")
-                            if resumo_transf.empty:
+                            if resumo_transf.empty or "data_dt" not in resumo_transf.columns:
                                 st.info("Nenhuma transferência encontrada no período selecionado.")
                             else:
+                                resumo_transf["data_dt"] = pd.to_datetime(
+                                    resumo_transf["data_dt"], errors="coerce"
+                                )
+                                resumo_transf = resumo_transf.sort_values("data_dt")
                                 resumo_transf["data"] = resumo_transf["data_dt"].dt.strftime("%d/%m/%Y")
                                 cols_tr = [
                                     "data",
