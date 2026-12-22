@@ -6,3 +6,4 @@ openpyxl
 python-calamine
 xlrd
 matplotlib
+pypdf
