@@ -865,7 +865,15 @@ def conciliar_extrato(
     return pd.DataFrame(linhas)
 
 
-def renderizar_comparador_sisdanca(df_alunas_sistema: pd.DataFrame, sb: Client) -> None:
+def renderizar_comparador_sisdanca(
+    df_alunas_sistema: pd.DataFrame | None = None,
+    sb: Client | None = None,
+    df_alunas: pd.DataFrame | None = None,
+) -> None:
+    base_alunas = df_alunas_sistema if df_alunas_sistema is not None else df_alunas
+    if base_alunas is None:
+        base_alunas = pd.DataFrame()
+
     st.markdown("### Comparar alunas com o SisDança")
     st.caption(
         "Exporte a relação de alunas do SisDança (.csv, .xlsx ou .xls) ou cole os nomes abaixo para "
@@ -934,8 +942,8 @@ def renderizar_comparador_sisdanca(df_alunas_sistema: pd.DataFrame, sb: Client) 
             mapa_sd[chave] = n
 
     mapa_app: dict[str, str] = {}
-    if not df_alunas_sistema.empty and "nome" in df_alunas_sistema.columns:
-        for _, r in df_alunas_sistema.iterrows():
+    if not base_alunas.empty and "nome" in base_alunas.columns:
+        for _, r in base_alunas.iterrows():
             n = normalizar_texto_aluna(r.get("nome", ""), fallback="")
             chave = normalizar_nome_chave(n)
             if chave and chave not in mapa_app:
@@ -967,7 +975,7 @@ def renderizar_comparador_sisdanca(df_alunas_sistema: pd.DataFrame, sb: Client) 
         else:
             df_faltam = pd.DataFrame([{"nome_sisdanca": mapa_sd[k]} for k in so_sisdanca])
             st.dataframe(df_faltam, use_container_width=True, hide_index=True)
-            if st.button(
+            if sb is not None and st.button(
                 "Importar todas as faltantes para o sistema",
                 type="primary",
                 key="btn_importar_alunas_sisdanca",
@@ -2099,7 +2107,7 @@ def main() -> None:
                         except Exception as exc:
                             st.error(f"Falha ao cadastrar: {exc}")
 
-            renderizar_comparador_sisdanca(df_alunas=df_alunas, sb=sb)
+            renderizar_comparador_sisdanca(df_alunas_sistema=df_alunas, sb=sb)
 
             st.markdown("### Alunas cadastradas")
             st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
