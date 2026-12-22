@@ -21,6 +21,11 @@ try:
 except Exception:
     _PILImage = None
 
+try:
+    from pypdf import PdfReader
+except Exception:
+    PdfReader = None
+
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
@@ -56,6 +61,15 @@ CAMINHOS_LOGO = [
     _BASE_DIR / "assets" / "logo_escola.png",
     _BASE_DIR / "assets" / "logo_escola.webp",
 ]
+
+_RE_LINHA_PDF = re.compile(
+    r"^(?P<num>\d{5,})\s+(?P<ref>.+?)\s+"
+    r"(?P<venc>\d{2}/\d{2}/\d{4})\s+R\$\s*(?P<val>[\d.,]*)\s+"
+    r"(?P<pgto>\d{2}/\d{2}/\d{4})\s+"
+    r"(?P<rec>-?R\$\s*[\d.,]+)?\s*"
+    r"(?P<desp>-?R\$\s*[\d.,]+)?\s*"
+    r"(?P<forma>[A-ZÇÃÕÉÍÓÚ /.-]+?)\s+(?P<aluno>.+)$"
+)
 
 
 def obter_logo_escola():
@@ -509,7 +523,14 @@ def formatar_df_br(
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
-        elif formatar_moeda_cols and (col_low == "valor" or col_low.startswith("valor_")):
+        elif formatar_moeda_cols and (
+            col_low == "valor"
+            or col_low.startswith("valor_")
+            or col_low.startswith("ent_")
+            or col_low.startswith("sai_")
+            or col_low.startswith("dif_")
+            or col_low.startswith("transf_")
+        ):
             nums = pd.to_numeric(out[col], errors="coerce")
             mask = nums.notna()
             if mask.any():
@@ -621,6 +642,53 @@ def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
         erros.append(f"csv-latin1: {exc}")
 
     raise RuntimeError(" ; ".join(erros[-3:]) if erros else "Formato de ficheiro não suportado.")
+
+
+def _eh_transferencia_texto(serie: pd.Series) -> pd.Series:
+    txt = serie.fillna("").astype(str).str.lower().str.strip()
+    return txt.str.contains("transfer", regex=False)
+
+
+def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
+    if PdfReader is None:
+        raise RuntimeError("Instale 'pypdf' no requirements.txt para ler PDF.")
+    reader = PdfReader(io.BytesIO(uploaded_file.getvalue()))
+    linhas: list[dict] = []
+
+    for page in reader.pages:
+        texto = page.extract_text() or ""
+        for raw_line in texto.splitlines():
+            linha = " ".join(raw_line.split())
+            if not linha or linha.startswith(("Gerado em:", "Página ", "ESCOLA DE BALLET")):
+                continue
+            m = _RE_LINHA_PDF.match(linha)
+            if not m:
+                continue
+            ref = m.group("ref").strip()
+            rec_val = float(abs(parse_valor_br(pd.Series([m.group("rec") or "0"])).iloc[0]))
+            desp_val = float(abs(parse_valor_br(pd.Series([m.group("desp") or "0"])).iloc[0]))
+            is_transf = bool(_eh_transferencia_texto(pd.Series([ref])).iloc[0])
+            tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val != 0 else "ENTRADA")
+            valor_abs = desp_val if desp_val != 0 else rec_val
+            if valor_abs == 0:
+                valor_abs = float(abs(parse_valor_br(pd.Series([m.group("val") or "0"])).iloc[0]))
+
+            linhas.append(
+                {
+                    "numero": m.group("num"),
+                    "referencia": ref,
+                    "data_dt": parse_datas_seguro(pd.Series([m.group("pgto")])).iloc[0],
+                    "tipo": tipo,
+                    "is_transferencia": is_transf,
+                    "receita_val": rec_val,
+                    "despesa_val": desp_val,
+                    "forma": m.group("forma").strip(),
+                    "aluno": m.group("aluno").strip(),
+                    "valor": float(valor_abs),
+                }
+            )
+
+    return pd.DataFrame(linhas)
 
 
 def select_com_busca_e_outros(
@@ -2310,8 +2378,14 @@ def main() -> None:
             )
 
             df_conc_final = pd.DataFrame()
+            df_comp_op_export = pd.DataFrame()
+            df_resumo_transf_export = pd.DataFrame()
+
             with tab1:
-                st.write("Escolha o mês/ano e envie o extrato (.csv, .xlsx ou .xls) para comparar.")
+                st.write(
+                    "Escolha o mês/ano e envie o relatório PDF (`pagamento_por_dia.pdf`) "
+                    "ou planilha (.csv, .xlsx ou .xls) para comparar."
+                )
                 meses_conf = (
                     obter_opcoes_mes_ano(df_lancamentos["data"])
                     if not df_lancamentos.empty and "data" in df_lancamentos.columns
@@ -2333,8 +2407,8 @@ def main() -> None:
                     )
 
                 arquivo_ext = st.file_uploader(
-                    "Extrato / Planilha para comparar",
-                    type=["csv", "xlsx", "xls"],
+                    "Relatório PDF ou Extrato / Planilha para comparar",
+                    type=["pdf", "csv", "xlsx", "xls"],
                     key="upload_extrato_sisbank",
                 )
 
@@ -2357,144 +2431,357 @@ def main() -> None:
                     )
 
                 if arquivo_ext is not None:
-                    try:
-                        df_ext = ler_extrato_upload(arquivo_ext)
-                    except Exception as exc:
-                        st.error(f"Falha ao ler o arquivo: {exc}")
-                        df_ext = pd.DataFrame()
+                    nome_arq = arquivo_ext.name.lower()
 
-                    if not df_ext.empty:
-                        cols_ext = list(df_ext.columns)
-                        m1, m2, m3, m4 = st.columns(4)
-                        with m1:
-                            col_data = st.selectbox("Coluna Data", cols_ext, key="ext_col_data")
-                        with m2:
-                            default_val_idx = 1 if len(cols_ext) > 1 else 0
-                            col_valor = st.selectbox(
-                                "Coluna Valor", cols_ext, index=default_val_idx, key="ext_col_valor"
-                            )
-                        with m3:
-                            col_desc = st.selectbox(
-                                "Coluna Descrição", ["(nenhuma)"] + cols_ext, key="ext_col_desc"
-                            )
-                        with m4:
-                            col_tipo = st.selectbox(
-                                "Coluna Tipo (opcional)",
-                                ["(inferir pelo sinal)"] + cols_ext,
-                                key="ext_col_tipo",
-                            )
+                    if nome_arq.endswith(".pdf"):
+                        try:
+                            df_pdf = parse_pagamento_por_dia_pdf(arquivo_ext)
+                        except Exception as exc:
+                            st.error(f"Falha ao ler o PDF: {exc}")
+                            df_pdf = pd.DataFrame()
 
-                        valores_raw = parse_valor_br(df_ext[col_valor])
-                        datas_raw = parse_datas_seguro(df_ext[col_data])
-
-                        if col_tipo != "(inferir pelo sinal)":
-                            tipos_ext = (
-                                df_ext[col_tipo]
-                                .fillna("")
-                                .astype(str)
-                                .str.upper()
-                                .apply(
-                                    lambda x: "SAIDA"
-                                    if any(k in x for k in ("SAID", "DEB", "PAG", "DÉB"))
-                                    else "ENTRADA"
-                                )
+                        if df_pdf.empty:
+                            st.warning(
+                                "Nenhuma linha de pagamento foi reconhecida no PDF. "
+                                "Verifique se o PDF contém texto selecionável (não escaneado)."
                             )
                         else:
-                            tipos_ext = np.where(valores_raw < 0, "SAIDA", "ENTRADA")
-
-                        df_ext_norm = pd.DataFrame(
-                            {
-                                "_dt": datas_raw,
-                                "_val_abs": valores_raw.abs(),
-                                "_tipo": tipos_ext,
-                                "_desc": df_ext[col_desc].fillna("").astype(str)
-                                if col_desc != "(nenhuma)"
-                                else "",
-                            }
-                        )
-
-                        if mes_conf != "Todos":
-                            if mes_conf == "Sem data":
-                                df_ext_norm = df_ext_norm[df_ext_norm["_dt"].isna()].copy()
-                            else:
-                                df_ext_norm = df_ext_norm[
-                                    df_ext_norm["_dt"].dt.strftime("%m/%Y") == mes_conf
-                                ].copy()
-
-                        df_sis = df_lancamentos.copy()
-                        if not df_sis.empty:
-                            if base_origens == "MANUAL" and "origem" in df_sis.columns:
-                                df_sis = df_sis[
-                                    df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
-                                ]
-
-                            df_sis["_dt"] = parse_datas_seguro(
-                                df_sis.get("data", pd.Series("", index=df_sis.index))
-                            )
                             if mes_conf != "Todos":
                                 if mes_conf == "Sem data":
-                                    df_sis = df_sis[df_sis["_dt"].isna()].copy()
+                                    df_pdf = df_pdf[df_pdf["data_dt"].isna()].copy()
                                 else:
-                                    df_sis = df_sis[
-                                        df_sis["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                    df_pdf = df_pdf[
+                                        df_pdf["data_dt"].dt.strftime("%m/%Y") == mes_conf
                                     ].copy()
 
-                            df_sis["_aluna_norm"] = [
-                                resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
-                                for _, r in df_sis.iterrows()
-                            ]
                             if busca_aluna_conf:
-                                df_sis = df_sis[
-                                    df_sis["_aluna_norm"]
+                                df_pdf = df_pdf[
+                                    df_pdf["aluno"]
+                                    .fillna("")
+                                    .astype(str)
                                     .str.lower()
                                     .str.contains(busca_aluna_conf, regex=False)
                                 ].copy()
 
-                            df_sis["_val_abs"] = pd.to_numeric(
-                                df_sis.get("valor"), errors="coerce"
-                            ).fillna(0.0).abs()
-                            df_sis["_tipo"] = (
-                                df_sis.get("tipo", pd.Series("", index=df_sis.index))
-                                .fillna("")
-                                .astype(str)
-                                .str.upper()
+                            mask_pdf_transf = _eh_transferencia_texto(df_pdf["referencia"])
+                            df_pdf_op = df_pdf[~mask_pdf_transf].copy()
+                            df_pdf_transf = df_pdf[mask_pdf_transf].copy()
+
+                            df_sis = df_lancamentos.copy()
+                            if not df_sis.empty:
+                                df_sis["data_dt"] = parse_datas_seguro(
+                                    df_sis.get("data", pd.Series("", index=df_sis.index))
+                                )
+                                if mes_conf != "Todos":
+                                    if mes_conf == "Sem data":
+                                        df_sis = df_sis[df_sis["data_dt"].isna()].copy()
+                                    else:
+                                        df_sis = df_sis[
+                                            df_sis["data_dt"].dt.strftime("%m/%Y") == mes_conf
+                                        ].copy()
+
+                                if base_origens == "MANUAL" and "origem" in df_sis.columns:
+                                    df_sis = df_sis[
+                                        df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
+                                    ].copy()
+
+                                df_sis["_aluna_norm"] = [
+                                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                                    for _, r in df_sis.iterrows()
+                                ]
+                                if busca_aluna_conf:
+                                    df_sis = df_sis[
+                                        df_sis["_aluna_norm"]
+                                        .str.lower()
+                                        .str.contains(busca_aluna_conf, regex=False)
+                                    ].copy()
+
+                                df_sis["_val"] = pd.to_numeric(
+                                    df_sis.get("valor"), errors="coerce"
+                                ).fillna(0.0).abs()
+                                df_sis["_tipo"] = (
+                                    df_sis.get("tipo", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
+                                    .str.upper()
+                                    .str.strip()
+                                )
+                                txt_sis_ref = (
+                                    df_sis.get("categoria", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
+                                    + " "
+                                    + df_sis.get("descricao", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
+                                )
+                                mask_sis_transf = _eh_transferencia_texto(txt_sis_ref)
+                                df_sis_op = df_sis[~mask_sis_transf].copy()
+                                df_sis_transf = df_sis[mask_sis_transf].copy()
+                            else:
+                                df_sis_op = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
+                                df_sis_transf = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
+
+                            ent_pdf = df_pdf_op[df_pdf_op["tipo"] == "ENTRADA"].groupby("data_dt")["valor"].sum()
+                            sai_pdf = df_pdf_op[df_pdf_op["tipo"] == "SAIDA"].groupby("data_dt")["valor"].sum()
+                            ent_sis = (
+                                df_sis_op[df_sis_op["_tipo"] == "ENTRADA"].groupby("data_dt")["_val"].sum()
+                                if not df_sis_op.empty
+                                else pd.Series(dtype=float)
                             )
-                            df_sis["_titulo_curto"] = [
-                                montar_titulo_lancamento(r.to_dict(), mapa_id_aluna)
-                                for _, r in df_sis.iterrows()
+                            sai_sis = (
+                                df_sis_op[df_sis_op["_tipo"] == "SAIDA"].groupby("data_dt")["_val"].sum()
+                                if not df_sis_op.empty
+                                else pd.Series(dtype=float)
+                            )
+
+                            comp_op = (
+                                pd.DataFrame(
+                                    {
+                                        "ent_pdf": ent_pdf,
+                                        "ent_sis": ent_sis,
+                                        "sai_pdf": sai_pdf,
+                                        "sai_sis": sai_sis,
+                                    }
+                                )
+                                .fillna(0.0)
+                                .reset_index()
+                                .sort_values("data_dt")
+                            )
+                            comp_op["dif_ent"] = comp_op["ent_sis"] - comp_op["ent_pdf"]
+                            comp_op["dif_sai"] = comp_op["sai_sis"] - comp_op["sai_pdf"]
+                            comp_op["dif_liq"] = (
+                                comp_op["ent_sis"] - comp_op["sai_sis"]
+                            ) - (comp_op["ent_pdf"] - comp_op["sai_pdf"])
+                            comp_op["status"] = np.where(
+                                (comp_op["dif_ent"].abs() <= tol_valor)
+                                & (comp_op["dif_sai"].abs() <= tol_valor),
+                                "OK",
+                                "DIVERGENTE",
+                            )
+                            comp_op["data"] = comp_op["data_dt"].dt.strftime("%d/%m/%Y")
+
+                            cols_comp = [
+                                "data",
+                                "ent_pdf",
+                                "ent_sis",
+                                "dif_ent",
+                                "sai_pdf",
+                                "sai_sis",
+                                "dif_sai",
+                                "dif_liq",
+                                "status",
                             ]
+                            df_comp_op_export = comp_op[cols_comp].copy()
 
-                            df_conc_final = conciliar_extrato(
-                                df_sistema=df_sis,
-                                df_extrato_norm=df_ext_norm,
-                                janela_dias=janela_dias,
-                                tol_valor=tol_valor,
-                            )
-
-                            qtd_ok = int((df_conc_final["status"] == "CONCILIADO").sum())
-                            qtd_sis = int((df_conc_final["status"] == "SO_NO_SISTEMA").sum())
-                            qtd_ext = int((df_conc_final["status"] == "SO_NO_EXTRATO").sum())
-
-                            k1, k2, k3 = st.columns(3)
-                            k1.metric("Conciliados", qtd_ok)
-                            k2.metric("Só no sistema", qtd_sis)
-                            k3.metric("Só no extrato", qtd_ext)
-
-                            filtro_conc = st.selectbox(
-                                "Mostrar",
-                                ["Todos", "SO_NO_SISTEMA", "SO_NO_EXTRATO", "CONCILIADO"],
-                                key="filtro_conc_status",
-                            )
-                            df_conc_view = (
-                                df_conc_final
-                                if filtro_conc == "Todos"
-                                else df_conc_final[df_conc_final["status"] == filtro_conc]
-                            )
+                            st.markdown("### Conferência diária operacional (sem transferências)")
                             st.dataframe(
-                                formatar_df_br(df_conc_view),
+                                formatar_df_br(df_comp_op_export),
                                 use_container_width=True,
                                 hide_index=True,
                             )
+
+                            tr_ent_pdf = (
+                                df_pdf_transf[df_pdf_transf["receita_val"] > 0]
+                                .groupby("data_dt")["receita_val"]
+                                .sum()
+                                if not df_pdf_transf.empty
+                                else pd.Series(dtype=float)
+                            )
+                            tr_sai_pdf = (
+                                df_pdf_transf[df_pdf_transf["despesa_val"] > 0]
+                                .groupby("data_dt")["despesa_val"]
+                                .sum()
+                                if not df_pdf_transf.empty
+                                else pd.Series(dtype=float)
+                            )
+                            tr_ent_sis = (
+                                df_sis_transf[df_sis_transf["_tipo"] == "ENTRADA"]
+                                .groupby("data_dt")["_val"]
+                                .sum()
+                                if not df_sis_transf.empty
+                                else pd.Series(dtype=float)
+                            )
+                            tr_sai_sis = (
+                                df_sis_transf[df_sis_transf["_tipo"] == "SAIDA"]
+                                .groupby("data_dt")["_val"]
+                                .sum()
+                                if not df_sis_transf.empty
+                                else pd.Series(dtype=float)
+                            )
+
+                            resumo_transf = (
+                                pd.DataFrame(
+                                    {
+                                        "transf_entrada_pdf": tr_ent_pdf,
+                                        "transf_saida_pdf": tr_sai_pdf,
+                                        "transf_entrada_sis": tr_ent_sis,
+                                        "transf_saida_sis": tr_sai_sis,
+                                    }
+                                )
+                                .fillna(0.0)
+                                .reset_index()
+                                .sort_values("data_dt")
+                            )
+
+                            st.markdown("### Transferências do dia (resumo separado)")
+                            if resumo_transf.empty:
+                                st.info("Nenhuma transferência encontrada no período selecionado.")
+                            else:
+                                resumo_transf["data"] = resumo_transf["data_dt"].dt.strftime("%d/%m/%Y")
+                                cols_tr = [
+                                    "data",
+                                    "transf_entrada_pdf",
+                                    "transf_saida_pdf",
+                                    "transf_entrada_sis",
+                                    "transf_saida_sis",
+                                ]
+                                df_resumo_transf_export = resumo_transf[cols_tr].copy()
+                                st.dataframe(
+                                    formatar_df_br(df_resumo_transf_export),
+                                    use_container_width=True,
+                                    hide_index=True,
+                                )
+
+                    else:
+                        try:
+                            df_ext = ler_extrato_upload(arquivo_ext)
+                        except Exception as exc:
+                            st.error(f"Falha ao ler o arquivo: {exc}")
+                            df_ext = pd.DataFrame()
+
+                        if not df_ext.empty:
+                            cols_ext = list(df_ext.columns)
+                            m1, m2, m3, m4 = st.columns(4)
+                            with m1:
+                                col_data = st.selectbox("Coluna Data", cols_ext, key="ext_col_data")
+                            with m2:
+                                default_val_idx = 1 if len(cols_ext) > 1 else 0
+                                col_valor = st.selectbox(
+                                    "Coluna Valor", cols_ext, index=default_val_idx, key="ext_col_valor"
+                                )
+                            with m3:
+                                col_desc = st.selectbox(
+                                    "Coluna Descrição", ["(nenhuma)"] + cols_ext, key="ext_col_desc"
+                                )
+                            with m4:
+                                col_tipo = st.selectbox(
+                                    "Coluna Tipo (opcional)",
+                                    ["(inferir pelo sinal)"] + cols_ext,
+                                    key="ext_col_tipo",
+                                )
+
+                            valores_raw = parse_valor_br(df_ext[col_valor])
+                            datas_raw = parse_datas_seguro(df_ext[col_data])
+
+                            if col_tipo != "(inferir pelo sinal)":
+                                tipos_ext = (
+                                    df_ext[col_tipo]
+                                    .fillna("")
+                                    .astype(str)
+                                    .str.upper()
+                                    .apply(
+                                        lambda x: "SAIDA"
+                                        if any(k in x for k in ("SAID", "DEB", "PAG", "DÉB"))
+                                        else "ENTRADA"
+                                    )
+                                )
+                            else:
+                                tipos_ext = np.where(valores_raw < 0, "SAIDA", "ENTRADA")
+
+                            df_ext_norm = pd.DataFrame(
+                                {
+                                    "_dt": datas_raw,
+                                    "_val_abs": valores_raw.abs(),
+                                    "_tipo": tipos_ext,
+                                    "_desc": df_ext[col_desc].fillna("").astype(str)
+                                    if col_desc != "(nenhuma)"
+                                    else "",
+                                }
+                            )
+
+                            if mes_conf != "Todos":
+                                if mes_conf == "Sem data":
+                                    df_ext_norm = df_ext_norm[df_ext_norm["_dt"].isna()].copy()
+                                else:
+                                    df_ext_norm = df_ext_norm[
+                                        df_ext_norm["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                    ].copy()
+
+                            df_sis = df_lancamentos.copy()
+                            if not df_sis.empty:
+                                if base_origens == "MANUAL" and "origem" in df_sis.columns:
+                                    df_sis = df_sis[
+                                        df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
+                                    ]
+
+                                df_sis["_dt"] = parse_datas_seguro(
+                                    df_sis.get("data", pd.Series("", index=df_sis.index))
+                                )
+                                if mes_conf != "Todos":
+                                    if mes_conf == "Sem data":
+                                        df_sis = df_sis[df_sis["_dt"].isna()].copy()
+                                    else:
+                                        df_sis = df_sis[
+                                            df_sis["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                        ].copy()
+
+                                df_sis["_aluna_norm"] = [
+                                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                                    for _, r in df_sis.iterrows()
+                                ]
+                                if busca_aluna_conf:
+                                    df_sis = df_sis[
+                                        df_sis["_aluna_norm"]
+                                        .str.lower()
+                                        .str.contains(busca_aluna_conf, regex=False)
+                                    ].copy()
+
+                                df_sis["_val_abs"] = pd.to_numeric(
+                                    df_sis.get("valor"), errors="coerce"
+                                ).fillna(0.0).abs()
+                                df_sis["_tipo"] = (
+                                    df_sis.get("tipo", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
+                                    .str.upper()
+                                )
+                                df_sis["_titulo_curto"] = [
+                                    montar_titulo_lancamento(r.to_dict(), mapa_id_aluna)
+                                    for _, r in df_sis.iterrows()
+                                ]
+
+                                df_conc_final = conciliar_extrato(
+                                    df_sistema=df_sis,
+                                    df_extrato_norm=df_ext_norm,
+                                    janela_dias=janela_dias,
+                                    tol_valor=tol_valor,
+                                )
+
+                                qtd_ok = int((df_conc_final["status"] == "CONCILIADO").sum())
+                                qtd_sis = int((df_conc_final["status"] == "SO_NO_SISTEMA").sum())
+                                qtd_ext = int((df_conc_final["status"] == "SO_NO_EXTRATO").sum())
+
+                                k1, k2, k3 = st.columns(3)
+                                k1.metric("Conciliados", qtd_ok)
+                                k2.metric("Só no sistema", qtd_sis)
+                                k3.metric("Só no extrato", qtd_ext)
+
+                                filtro_conc = st.selectbox(
+                                    "Mostrar",
+                                    ["Todos", "SO_NO_SISTEMA", "SO_NO_EXTRATO", "CONCILIADO"],
+                                    key="filtro_conc_status",
+                                )
+                                df_conc_view = (
+                                    df_conc_final
+                                    if filtro_conc == "Todos"
+                                    else df_conc_final[df_conc_final["status"] == filtro_conc]
+                                )
+                                st.dataframe(
+                                    formatar_df_br(df_conc_view),
+                                    use_container_width=True,
+                                    hide_index=True,
+                                )
 
             with tab2:
                 df_tab2 = df_lancamentos.copy()
@@ -2532,6 +2819,10 @@ def main() -> None:
                 )
                 if not df_conc_final.empty:
                     df_conc_final.to_excel(writer, sheet_name="conciliacao", index=False)
+                if not df_comp_op_export.empty:
+                    df_comp_op_export.to_excel(writer, sheet_name="comparativo_diario_op", index=False)
+                if not df_resumo_transf_export.empty:
+                    df_resumo_transf_export.to_excel(writer, sheet_name="transferencias_dia", index=False)
             buffer.seek(0)
 
             st.download_button(
