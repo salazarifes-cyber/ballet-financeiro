@@ -531,11 +531,9 @@ def renderizar_tabela_lancamentos(
     ocultar = set(COLUNAS_OCULTAS_TELA)
     if ocultar_extra:
         ocultar |= ocultar_extra
-    if not eh_admin:
-        ocultar |= COLUNAS_ADMIN_LANCAMENTOS
 
     df_fmt = formatar_df_br(df, ocultar_colunas=ocultar)
-    if df_fmt.empty or not eh_admin or "conferencia" not in df_fmt.columns:
+    if df_fmt.empty or "conferencia" not in df_fmt.columns:
         st.dataframe(df_fmt, use_container_width=True, hide_index=True)
         return
 
@@ -1336,7 +1334,7 @@ def renderizar_painel_resumo(
     k4.metric("Saídas", formatar_moeda(saidas), delta=f"{qtd_sai} lanç.", delta_color="inverse")
     k5.metric("Saldo", formatar_moeda(saldo), delta=delta_saldo_txt)
 
-    if eh_admin and "conferencia" in df_filtrado.columns:
+    if "conferencia" in df_filtrado.columns:
         status_s = df_filtrado["conferencia"].fillna("LANÇADO").astype(str).str.upper().str.strip()
         s1, s2, s3 = st.columns(3)
         s1.markdown(
@@ -1443,7 +1441,7 @@ def renderizar_painel_resumo(
     buf_res = io.BytesIO()
     cols_drop_aux = [c for c in df_filtrado.columns if c.startswith("_")]
     with pd.ExcelWriter(buf_res, engine="openpyxl") as writer:
-        ocultar_exp = set() if eh_admin else set(COLUNAS_ADMIN_LANCAMENTOS)
+        ocultar_exp = set()
         formatar_df_br(
             df_filtrado.drop(columns=cols_drop_aux, errors="ignore"),
             ocultar_colunas=ocultar_exp,
@@ -2519,7 +2517,7 @@ def main() -> None:
 
             buffer = io.BytesIO()
             with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-                ocultar_exp = set() if eh_admin else set(COLUNAS_ADMIN_LANCAMENTOS)
+                ocultar_exp = set()
                 formatar_df_br(
                     df_lancamentos, ocultar_colunas=ocultar_exp, formatar_moeda_cols=False
                 ).to_excel(writer, sheet_name="lancamentos", index=False)
