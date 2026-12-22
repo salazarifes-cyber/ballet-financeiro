@@ -64,6 +64,7 @@ CAMINHOS_LOGO = [
 
 _RE_DATA = re.compile(r"\d{2}/\d{2}/\d{4}")
 _RE_MOEDA = re.compile(r"-?R\$\s*[\d.,]+")
+_RE_MOEDA_PDF = re.compile(r"(-?\s*R\$\s*[\d.,]+)")
 
 
 def obter_logo_escola():
@@ -467,6 +468,11 @@ def _remover_acentos_lower(texto: str) -> str:
     return re.sub(r"\s+", " ", txt).strip().lower()
 
 
+def _tem_transf(texto: str) -> bool:
+    norm = _remover_acentos_lower(texto)
+    return bool(re.search(r"\btransf\w*\b", norm))
+
+
 def parse_datas_seguro(serie: pd.Series) -> pd.Series:
     s = serie.where(serie.notna(), other="").astype(str).str.strip()
     s = s.str.slice(0, 10)
@@ -644,24 +650,6 @@ def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
     raise RuntimeError(" ; ".join(erros[-3:]) if erros else "Formato de ficheiro não suportado.")
 
 
-def _eh_transferencia_texto(serie: pd.Series) -> pd.Series:
-    txt = (
-        serie.fillna("")
-        .astype(str)
-        .str.lower()
-        .map(
-            lambda s: "".join(
-                ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch)
-            )
-        )
-        .str.strip()
-    )
-    return txt.str.contains(
-        r"\b(transferencia|transferencias|transf\.?|ted|doc|resgate|aplicacao)\b|sisbank\s*/\s*saque",
-        regex=True,
-    )
-
-
 def extrair_linhas_brutas_pdf(uploaded_file, max_linhas: int = 40) -> list[str]:
     if PdfReader is None:
         return []
@@ -684,24 +672,6 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
     reader = PdfReader(io.BytesIO(uploaded_file.getvalue()))
     linhas: list[dict] = []
 
-    prefixos_ref = (
-        "TRANSFERÊNCIA",
-        "TRANSFERENCIA",
-        "POUPANÇA",
-        "POUPANCA",
-        "MENSALIDADE",
-        "PRODUTO LOJA",
-        "ESPETACULO",
-        "ESPETÁCULO",
-        "MATRÍCULA",
-        "MATRICULA",
-        "TAXA",
-        "ACORDO",
-        "AVULSO",
-        "CONVÊNIO",
-        "CONVENIO",
-    )
-
     for page in reader.pages:
         texto = page.extract_text() or ""
         for raw_line in texto.splitlines():
@@ -710,13 +680,7 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
                 continue
 
             if linha.startswith(
-                (
-                    "Pagamentos para a data",
-                    "Registro dos pagamentos",
-                    "Vencimen Valor",
-                    "Gerado em:",
-                    "-R$ ",
-                )
+                ("Pagamentos para a data", "Registro dos pagamentos", "Vencimen Valor", "Gerado em:")
             ) or "Saldo Pago:" in linha:
                 continue
 
@@ -725,24 +689,24 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
                 continue
 
             ref_inicial = linha[: datas[0].start()].strip()
-            if not ref_inicial.upper().startswith(prefixos_ref) and not re.search(
-                r"\d{5,}", linha
-            ):
-                continue
-
             dt_pgto_str = datas[1].group(0)
             apos_pgto = linha[datas[1].end() :].strip()
 
-            moedas = list(_RE_MOEDA.finditer(apos_pgto))
+            moedas = list(_RE_MOEDA_PDF.finditer(apos_pgto))
+            if not moedas:
+                continue
+
             rec_val = 0.0
             desp_val = 0.0
             fim_moedas = 0
 
             for m_val in moedas:
-                val_num = float(parse_valor_br(pd.Series([m_val.group(0)])).iloc[0])
-                if m_val.group(0).startswith("-") or val_num < 0:
+                token = m_val.group(1).replace(" ", "")
+                eh_neg = token.startswith("-")
+                val_num = float(parse_valor_br(pd.Series([token.lstrip("-")])).iloc[0])
+                if eh_neg:
                     desp_val += abs(val_num)
-                elif val_num > 0:
+                else:
                     rec_val += abs(val_num)
                 fim_moedas = max(fim_moedas, m_val.end())
 
@@ -751,46 +715,38 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             numero = m_num.group(1) if m_num else ""
             forma_aluno = cauda[: m_num.start()].strip() if m_num else cauda
 
-            texto_norm = _remover_acentos_lower(f"{ref_inicial} {forma_aluno}")
-            is_transf = bool(
-                _eh_transferencia_texto(pd.Series([texto_norm])).iloc[0]
-                or "transf" in texto_norm
-            )
+            # Ignora qualquer linha que contenha "transf" / "transferência"
+            if _tem_transf(f"{ref_inicial} {forma_aluno}"):
+                continue
 
-            # Em alguns PDFs do SisDança, saídas aparecem sem o sinal '-' colado no R$,
-            # mas com indicativo explícito de saída/despesa/cartão/pagamento.
-            sinal_saida_texto = bool(
-                re.search(r"\b(saida|despesa|debito|pagamento|pagto|estorno)\b", texto_norm)
-            )
-            if desp_val == 0.0 and rec_val > 0.0 and not is_transf and sinal_saida_texto:
-                desp_val = rec_val
-                rec_val = 0.0
+            data_dt = parse_datas_seguro(pd.Series([dt_pgto_str])).iloc[0]
+            if pd.isna(data_dt):
+                continue
 
-            tipo = "TRANSFERENCIA" if is_transf else ("SAIDA" if desp_val > 0 else "ENTRADA")
-            valor_abs = desp_val if tipo == "SAIDA" else rec_val
-
-            if valor_abs == 0.0:
-                meio_datas = linha[datas[0].end() : datas[1].start()]
-                m_fallback = _RE_MOEDA.search(meio_datas)
-                if m_fallback:
-                    valor_abs = float(
-                        abs(parse_valor_br(pd.Series([m_fallback.group(0)])).iloc[0])
-                    )
-
-            linhas.append(
-                {
-                    "numero": numero,
-                    "referencia": ref_inicial,
-                    "data_dt": parse_datas_seguro(pd.Series([dt_pgto_str])).iloc[0],
-                    "tipo": tipo,
-                    "is_transferencia": is_transf,
-                    "receita_val": float(rec_val),
-                    "despesa_val": float(desp_val),
-                    "forma": forma_aluno,
-                    "aluno": forma_aluno,
-                    "valor": float(valor_abs),
-                }
-            )
+            if rec_val > 0:
+                linhas.append(
+                    {
+                        "numero": numero,
+                        "referencia": ref_inicial,
+                        "data_dt": data_dt,
+                        "tipo": "ENTRADA",
+                        "forma": forma_aluno,
+                        "aluno": forma_aluno,
+                        "valor": float(rec_val),
+                    }
+                )
+            if desp_val > 0:
+                linhas.append(
+                    {
+                        "numero": numero,
+                        "referencia": ref_inicial,
+                        "data_dt": data_dt,
+                        "tipo": "SAIDA",
+                        "forma": forma_aluno,
+                        "aluno": forma_aluno,
+                        "valor": float(desp_val),
+                    }
+                )
 
     return pd.DataFrame(linhas)
 
@@ -2494,7 +2450,6 @@ def main() -> None:
 
             df_conc_final = pd.DataFrame()
             df_comp_op_export = pd.DataFrame()
-            df_resumo_transf_export = pd.DataFrame()
 
             with tab1:
                 st.write(
@@ -2557,8 +2512,7 @@ def main() -> None:
 
                         if df_pdf.empty:
                             st.warning(
-                                "Nenhuma linha de pagamento foi reconhecida no PDF. "
-                                "Verifique se o PDF contém texto selecionável (não digitalizado)."
+                                "Nenhuma linha operacional foi reconhecida no PDF (ou todas eram transferências)."
                             )
                             amostra_pdf = extrair_linhas_brutas_pdf(arquivo_ext, max_linhas=30)
                             if amostra_pdf:
@@ -2581,24 +2535,6 @@ def main() -> None:
                                     .str.lower()
                                     .str.contains(busca_aluna_conf, regex=False)
                                 ].copy()
-
-                            mask_pdf_transf = (
-                                df_pdf.get("is_transferencia", pd.Series(False, index=df_pdf.index))
-                                .fillna(False)
-                                .astype(bool)
-                                | _eh_transferencia_texto(
-                                    df_pdf["referencia"].fillna("").astype(str)
-                                    + " "
-                                    + df_pdf["forma"].fillna("").astype(str)
-                                )
-                                | df_pdf["referencia"]
-                                .fillna("")
-                                .astype(str)
-                                .str.upper()
-                                .str.contains("TRANSF", regex=False)
-                            )
-                            df_pdf_op = df_pdf[~mask_pdf_transf].copy()
-                            df_pdf_transf = df_pdf[mask_pdf_transf].copy()
 
                             df_sis = df_lancamentos.copy()
                             if not df_sis.empty:
@@ -2652,24 +2588,22 @@ def main() -> None:
                                     .fillna("")
                                     .astype(str)
                                 )
-                                mask_sis_transf = _eh_transferencia_texto(txt_sis_ref)
-                                df_sis_op = df_sis[~mask_sis_transf].copy()
-                                df_sis_transf = df_sis[mask_sis_transf].copy()
+                                mask_sis_transf = txt_sis_ref.apply(_tem_transf)
+                                df_sis = df_sis[~mask_sis_transf].copy()
                             else:
-                                df_sis_op = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
-                                df_sis_transf = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
+                                df_sis = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
 
                             ent_pdf = _agrupar_por_data_dt(
-                                df_pdf_op[df_pdf_op["tipo"] == "ENTRADA"], "valor"
+                                df_pdf[df_pdf["tipo"] == "ENTRADA"], "valor"
                             )
                             sai_pdf = _agrupar_por_data_dt(
-                                df_pdf_op[df_pdf_op["tipo"] == "SAIDA"], "valor"
+                                df_pdf[df_pdf["tipo"] == "SAIDA"], "valor"
                             )
                             ent_sis = _agrupar_por_data_dt(
-                                df_sis_op[df_sis_op["_tipo"] == "ENTRADA"], "_val"
+                                df_sis[df_sis["_tipo"] == "ENTRADA"], "_val"
                             )
                             sai_sis = _agrupar_por_data_dt(
-                                df_sis_op[df_sis_op["_tipo"] == "SAIDA"], "_val"
+                                df_sis[df_sis["_tipo"] == "SAIDA"], "_val"
                             )
 
                             comp_op = (
@@ -2725,79 +2659,13 @@ def main() -> None:
                                     hide_index=True,
                                 )
 
-                            tr_ent_pdf = _agrupar_por_data_dt(
-                                df_pdf_transf[df_pdf_transf["receita_val"] > 0], "receita_val"
-                            )
-                            tr_sai_pdf = _agrupar_por_data_dt(
-                                df_pdf_transf[df_pdf_transf["despesa_val"] > 0], "despesa_val"
-                            )
-
-                            resumo_transf = (
-                                pd.DataFrame(
-                                    {
-                                        "transf_entrada_pdf": tr_ent_pdf,
-                                        "transf_saida_pdf": tr_sai_pdf,
-                                    }
-                                )
-                                .fillna(0.0)
-                                .reset_index()
-                            )
-                            if "index" in resumo_transf.columns and "data_dt" not in resumo_transf.columns:
-                                resumo_transf = resumo_transf.rename(columns={"index": "data_dt"})
-
-                            st.markdown("### Transferências do dia (ignoradas na conferência)")
-                            if resumo_transf.empty or "data_dt" not in resumo_transf.columns:
-                                st.info("Nenhuma transferência encontrada no período selecionado.")
-                            else:
-                                resumo_transf["data_dt"] = pd.to_datetime(
-                                    resumo_transf["data_dt"], errors="coerce"
-                                )
-                                resumo_transf = resumo_transf.sort_values("data_dt")
-                                resumo_transf["data"] = resumo_transf["data_dt"].dt.strftime("%d/%m/%Y")
-                                cols_tr = ["data", "transf_entrada_pdf", "transf_saida_pdf"]
-                                df_resumo_transf_export = resumo_transf[cols_tr].copy()
+                            with st.expander("Diagnóstico de linhas operacionais do PDF"):
+                                st.caption(f"PDF operacionais: {len(df_pdf)}")
                                 st.dataframe(
-                                    formatar_df_br(df_resumo_transf_export),
+                                    df_pdf[["data_dt", "tipo", "referencia", "forma", "valor"]],
                                     use_container_width=True,
                                     hide_index=True,
                                 )
-
-                            with st.expander("Diagnóstico de linhas operacionais do PDF e transferências"):
-                                c_d1, c_d2 = st.columns(2)
-                                with c_d1:
-                                    st.caption(f"PDF operacionais: {len(df_pdf_op)}")
-                                    if not df_pdf_op.empty:
-                                        st.dataframe(
-                                            df_pdf_op[
-                                                [
-                                                    "data_dt",
-                                                    "tipo",
-                                                    "referencia",
-                                                    "forma",
-                                                    "receita_val",
-                                                    "despesa_val",
-                                                    "valor",
-                                                ]
-                                            ],
-                                            use_container_width=True,
-                                            hide_index=True,
-                                        )
-                                with c_d2:
-                                    st.caption(f"PDF transferências removidas: {len(df_pdf_transf)}")
-                                    if not df_pdf_transf.empty:
-                                        st.dataframe(
-                                            df_pdf_transf[
-                                                [
-                                                    "data_dt",
-                                                    "referencia",
-                                                    "forma",
-                                                    "receita_val",
-                                                    "despesa_val",
-                                                ]
-                                            ],
-                                            use_container_width=True,
-                                            hide_index=True,
-                                        )
 
                     else:
                         try:
@@ -2977,8 +2845,6 @@ def main() -> None:
                     df_conc_final.to_excel(writer, sheet_name="conciliacao", index=False)
                 if not df_comp_op_export.empty:
                     df_comp_op_export.to_excel(writer, sheet_name="comparativo_diario_op", index=False)
-                if not df_resumo_transf_export.empty:
-                    df_resumo_transf_export.to_excel(writer, sheet_name="transferencias_dia", index=False)
             buffer.seek(0)
 
             st.download_button(
