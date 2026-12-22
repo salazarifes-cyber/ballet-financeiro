@@ -14,8 +14,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import streamlit as st
-from PIL import Image
 from supabase import Client, create_client
+
+try:
+    from PIL import Image as _PILImage
+except Exception:
+    _PILImage = None
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
@@ -45,32 +49,35 @@ PALETA_PIZZA = [
 
 _BASE_DIR = Path(__file__).resolve().parent
 CAMINHOS_LOGO = [
+    _BASE_DIR / "logo_escola.jpg",
+    _BASE_DIR / "logo_escola.png",
+    _BASE_DIR / "logo_escola.webp",
     _BASE_DIR / "assets" / "logo_escola.jpg",
     _BASE_DIR / "assets" / "logo_escola.png",
     _BASE_DIR / "assets" / "logo_escola.webp",
-    _BASE_DIR / "assets" / "assets/logo_escola.jpg",
-    _BASE_DIR / "assets/logo_escola.jpg",
 ]
 
 
-def obter_logo_escola() -> Image.Image | None:
+def obter_logo_escola():
     for caminho in CAMINHOS_LOGO:
         if caminho.exists() and caminho.is_file():
-            try:
-                with Image.open(caminho) as img:
-                    img.verify()
-                return Image.open(caminho)
-            except Exception:
-                continue
+            if _PILImage is not None:
+                try:
+                    with _PILImage.open(caminho) as img:
+                        img.verify()
+                    return _PILImage.open(caminho)
+                except Exception:
+                    return str(caminho)
+            return str(caminho)
     return None
 
 
 def renderizar_cabecalho_marca(subtitulo: str | None = None) -> None:
-    logo_img = obter_logo_escola()
-    if logo_img is not None:
+    logo = obter_logo_escola()
+    if logo is not None:
         col_logo, col_titulo = st.columns([0.14, 0.86], vertical_alignment="center")
         with col_logo:
-            st.image(logo_img, use_container_width=True)
+            st.image(logo, use_container_width=True)
         with col_titulo:
             st.title(TITULO_APP)
             if subtitulo:
