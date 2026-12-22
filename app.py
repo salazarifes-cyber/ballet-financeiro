@@ -690,7 +690,7 @@ def registrar_auditoria(
     try:
         sb.table("lancamentos_auditoria").insert(payload).execute()
     except Exception as exc:
-        st.warning(f"Lançamento salvo, mas não foi possível gravar o histórico: {exc}")
+        st.warning(f"Operação concluída, mas não foi possível gravar o histórico: {exc}")
 
 
 def obter_opcoes_mes_ano(serie_datas: pd.Series) -> list[str]:
@@ -2107,6 +2107,65 @@ def main() -> None:
                         except Exception as exc:
                             st.error(f"Falha ao cadastrar: {exc}")
 
+            if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
+                with st.expander("Excluir aluna", expanded=False):
+                    opcoes_alunas_exc = {
+                        f"#{int(r['id'])} — {normalizar_texto_aluna(r.get('nome', ''), fallback='Outro')}": int(r["id"])
+                        for _, r in df_alunas.iterrows()
+                        if pd.notna(r.get("id"))
+                    }
+                    rotulo_aluna_exc = st.selectbox(
+                        "Escolha a aluna para excluir",
+                        options=list(opcoes_alunas_exc.keys()),
+                        index=None,
+                        placeholder="Digite para buscar...",
+                        key="exc_aluna_select",
+                    )
+                    if rotulo_aluna_exc:
+                        aluna_id_exc = opcoes_alunas_exc[rotulo_aluna_exc]
+                        qtd_lanc_aluna = 0
+                        if not df_lancamentos.empty and "aluna_id" in df_lancamentos.columns:
+                            ids_l = pd.to_numeric(df_lancamentos["aluna_id"], errors="coerce")
+                            qtd_lanc_aluna = int((ids_l == aluna_id_exc).sum())
+                        if qtd_lanc_aluna > 0:
+                            st.warning(
+                                f"Esta aluna possui {qtd_lanc_aluna} lançamento(s) vinculado(s). "
+                                "Se o banco bloquear FK, remova ou reatribua os lançamentos antes."
+                            )
+                        conf_aluna = st.checkbox(
+                            "Confirmar exclusão definitiva da aluna",
+                            key="chk_exc_aluna",
+                        )
+                        if st.button("Excluir aluna", key="btn_exc_aluna"):
+                            if not conf_aluna:
+                                st.warning("Marque a confirmação antes de excluir.")
+                            else:
+                                try:
+                                    resp_del = (
+                                        sb.table("alunas")
+                                        .delete()
+                                        .eq("id", aluna_id_exc)
+                                        .execute()
+                                    )
+                                    if not resp_del.data:
+                                        st.error(
+                                            "Nenhuma aluna foi excluída (verifique RLS/FK no Supabase)."
+                                        )
+                                    else:
+                                        registrar_auditoria(
+                                            sb=sb,
+                                            lancamento_id=None,
+                                            titulo_snapshot=rotulo_aluna_exc,
+                                            acao="EXCLUIR_ALUNA",
+                                            usuario=usuario_atual,
+                                            resumo_alteracoes="Aluna excluída do cadastro",
+                                        )
+                                        st.success("Aluna excluída.")
+                                        st.cache_data.clear()
+                                        st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Falha ao excluir aluna: {exc}")
+
             renderizar_comparador_sisdanca(df_alunas_sistema=df_alunas, sb=sb)
 
             st.markdown("### Alunas cadastradas")
@@ -2131,6 +2190,65 @@ def main() -> None:
                             st.rerun()
                         except Exception as exc:
                             st.error(f"Falha ao salvar: {exc}")
+
+            if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
+                with st.expander("Excluir categoria", expanded=False):
+                    opcoes_cat_exc = {
+                        f"#{int(r['id'])} — {str(r.get('nome', '')).strip()} ({str(r.get('tipo', '')).strip()})": int(r["id"])
+                        for _, r in df_categorias.iterrows()
+                        if pd.notna(r.get("id"))
+                    }
+                    rotulo_cat_exc = st.selectbox(
+                        "Escolha a categoria para excluir",
+                        options=list(opcoes_cat_exc.keys()),
+                        index=None,
+                        placeholder="Digite para buscar...",
+                        key="exc_cat_select",
+                    )
+                    if rotulo_cat_exc:
+                        cat_id_exc = opcoes_cat_exc[rotulo_cat_exc]
+                        qtd_lanc_cat = 0
+                        if not df_lancamentos.empty and "categoria_id" in df_lancamentos.columns:
+                            ids_c = pd.to_numeric(df_lancamentos["categoria_id"], errors="coerce")
+                            qtd_lanc_cat = int((ids_c == cat_id_exc).sum())
+                        if qtd_lanc_cat > 0:
+                            st.warning(
+                                f"Esta categoria possui {qtd_lanc_cat} lançamento(s) vinculado(s). "
+                                "Se o banco bloquear FK, reatribua os lançamentos antes."
+                            )
+                        conf_cat = st.checkbox(
+                            "Confirmar exclusão definitiva da categoria",
+                            key="chk_exc_cat",
+                        )
+                        if st.button("Excluir categoria", key="btn_exc_cat"):
+                            if not conf_cat:
+                                st.warning("Marque a confirmação antes de excluir.")
+                            else:
+                                try:
+                                    resp_del = (
+                                        sb.table("categorias")
+                                        .delete()
+                                        .eq("id", cat_id_exc)
+                                        .execute()
+                                    )
+                                    if not resp_del.data:
+                                        st.error(
+                                            "Nenhuma categoria foi excluída (verifique RLS/FK no Supabase)."
+                                        )
+                                    else:
+                                        registrar_auditoria(
+                                            sb=sb,
+                                            lancamento_id=None,
+                                            titulo_snapshot=rotulo_cat_exc,
+                                            acao="EXCLUIR_CATEGORIA",
+                                            usuario=usuario_atual,
+                                            resumo_alteracoes="Categoria excluída do cadastro",
+                                        )
+                                        st.success("Categoria excluída.")
+                                        st.cache_data.clear()
+                                        st.rerun()
+                                except Exception as exc:
+                                    st.error(f"Falha ao excluir categoria: {exc}")
 
             st.markdown("### Categorias cadastradas")
             st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
