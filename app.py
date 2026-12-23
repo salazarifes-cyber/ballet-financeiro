@@ -110,6 +110,24 @@ def construir_url_nova_pagina(pagina: str, **params: str) -> str:
     return "?" + urllib.parse.urlencode(query)
 
 
+def construir_url_edicao_id(
+    pagina: str,
+    reg_id: int | str,
+    nome_filtro: str = "",
+    tipo_lanc: str = "",
+) -> str:
+    params: dict[str, str] = {"edit_id": str(reg_id), "aba": "editar"}
+    if pagina == "Lançamentos":
+        if tipo_lanc:
+            params["tipo"] = tipo_lanc
+        if nome_filtro:
+            params["busca"] = nome_filtro
+    else:
+        if nome_filtro:
+            params["busca"] = nome_filtro
+    return construir_url_nova_pagina(pagina, **params)
+
+
 def renderizar_link_nome_nova_pagina(nome: str, pagina: str = "Lançamentos", **params: str) -> str:
     nome_esc = html.escape(str(nome or ""))
     url_esc = html.escape(construir_url_nova_pagina(pagina, **params), quote=True)
@@ -753,24 +771,92 @@ def formatar_df_br(
     return out
 
 
-def renderizar_tabela_lancamentos(df: pd.DataFrame, ocultar_extra: set[str] | None = None) -> None:
-    ocultar = set(COLUNAS_OCULTAS_TELA) | (ocultar_extra or set())
-    df_fmt = formatar_df_br(df, ocultar_colunas=ocultar)
-    if df_fmt.empty or "conferencia" not in df_fmt.columns:
-        st.dataframe(df_fmt, use_container_width=True, hide_index=True)
+def renderizar_tabela_com_id_link(
+    df: pd.DataFrame,
+    pagina_destino: str,
+    ocultar_colunas: set[str] | None = None,
+    col_nome_filtro: str = "nome",
+    col_tipo_lanc: str = "tipo",
+    destacar_conferencia: bool = False,
+) -> None:
+    if df.empty or "id" not in df.columns:
+        st.dataframe(formatar_df_br(df, ocultar_colunas=ocultar_colunas), use_container_width=True, hide_index=True)
         return
 
-    def _estilo_status(val: object) -> str:
-        s = str(val or "").strip().upper()
-        if s == "OK":
-            return "background-color: #dcfce7; color: #166534; font-weight: 700;"
-        if s == "ERRO":
-            return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
-        if s in {"LANÇADO", "LANCADO"}:
-            return "background-color: #fce7f3; color: #831843; font-weight: 700;"
-        return ""
+    df_raw = df.copy()
+    ids_orig = pd.to_numeric(df_raw["id"], errors="coerce")
+    nomes_orig = (
+        limpar_serie_texto_vazio(df_raw[col_nome_filtro])
+        if col_nome_filtro in df_raw.columns
+        else pd.Series("", index=df_raw.index)
+    )
+    tipos_orig = (
+        limpar_serie_texto_vazio(df_raw[col_tipo_lanc]).str.upper()
+        if col_tipo_lanc in df_raw.columns
+        else pd.Series("", index=df_raw.index)
+    )
 
-    st.dataframe(df_fmt.style.map(_estilo_status, subset=["conferencia"]), use_container_width=True, hide_index=True)
+    df_fmt = formatar_df_br(df_raw, ocultar_colunas=ocultar_colunas)
+    df_fmt["id"] = [
+        construir_url_edicao_id(
+            pagina_destino,
+            int(rid),
+            nome_filtro=str(nomes_orig.loc[idx] or ""),
+            tipo_lanc=str(tipos_orig.loc[idx] or ""),
+        )
+        if pd.notna(rid)
+        else ""
+        for idx, rid in ids_orig.items()
+    ]
+
+    cols_ord = ["id"] + [c for c in df_fmt.columns if c != "id"]
+    df_fmt = df_fmt[cols_ord]
+
+    col_cfg = {
+        "id": st.column_config.LinkColumn(
+            "ID",
+            display_text=r"edit_id=(\d+)",
+            help="Clique para abrir o cadastro ou lançamento em nova aba",
+            width="small",
+        )
+    }
+
+    if destacar_conferencia and "conferencia" in df_fmt.columns:
+        def _estilo_status(val: object) -> str:
+            s = str(val or "").strip().upper()
+            if s == "OK":
+                return "background-color: #dcfce7; color: #166534; font-weight: 700;"
+            if s == "ERRO":
+                return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
+            if s in {"LANÇADO", "LANCADO"}:
+                return "background-color: #fce7f3; color: #831843; font-weight: 700;"
+            return ""
+
+        st.dataframe(
+            df_fmt.style.map(_estilo_status, subset=["conferencia"]),
+            column_config=col_cfg,
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.dataframe(
+            df_fmt,
+            column_config=col_cfg,
+            use_container_width=True,
+            hide_index=True,
+        )
+
+
+def renderizar_tabela_lancamentos(df: pd.DataFrame, ocultar_extra: set[str] | None = None) -> None:
+    ocultar = set(COLUNAS_OCULTAS_TELA) | (ocultar_extra or set())
+    renderizar_tabela_com_id_link(
+        df,
+        pagina_destino="Lançamentos",
+        ocultar_colunas=ocultar,
+        col_nome_filtro="aluna",
+        col_tipo_lanc="tipo",
+        destacar_conferencia=True,
+    )
 
 
 def registrar_auditoria(
@@ -1028,7 +1114,11 @@ def _filtrar_df_por_recorte_relatorio(
     if modo == "Mês":
         return _filtrar_df_por_mes_relatorio(df, mes_sel)
 
-    col_data = "mes_ano" if "mes_ano" in df.columns else ("data" if "data" in df.columns else ("Data" if "Data" in df.columns else None))
+    col_data = (
+        "mes_ano"
+        if "mes_ano" in df.columns
+        else ("data" if "data" in df.columns else ("Data" if "Data" in df.columns else None))
+    )
     if col_data is None:
         return df.copy()
 
@@ -1153,14 +1243,11 @@ def renderizar_bloco_relatorios_exportacao(
 
     res = construir_resumos_fluxo(df_lancamentos)
     df_fluxo_base = construir_fluxo_caixa_completo(df_lancamentos)
-    tot_ent = float(res["entradas_diarias"]["total_entradas"].sum()) if not res["entradas_diarias"].empty else 0.0
-    tot_sai = float(res["saidas_diarias"]["total_saidas"].sum()) if not res["saidas_diarias"].empty else 0.0
-    tot_saldo = float(df_fluxo_base["Diferença (Saldo do Dia)"].sum()) if not df_fluxo_base.empty else 0.0
 
     c1, c2, c3 = st.columns(3)
     with c1:
         if st.button(
-            f"Entradas\n{formatar_moeda(tot_ent)}",
+            "Entradas",
             type="primary" if st.session_state[ativo_key] == "entradas" else "secondary",
             use_container_width=True,
             key=f"{prefixo_key}_btn_entradas",
@@ -1169,7 +1256,7 @@ def renderizar_bloco_relatorios_exportacao(
             st.rerun()
     with c2:
         if st.button(
-            f"Saídas\n{formatar_moeda(tot_sai)}",
+            "Saídas",
             type="primary" if st.session_state[ativo_key] == "saidas" else "secondary",
             use_container_width=True,
             key=f"{prefixo_key}_btn_saidas",
@@ -1178,7 +1265,7 @@ def renderizar_bloco_relatorios_exportacao(
             st.rerun()
     with c3:
         if st.button(
-            f"Fluxo de Caixa\n{formatar_moeda(tot_saldo)}",
+            "Fluxo de Caixa",
             type="primary" if st.session_state[ativo_key] == "fluxo" else "secondary",
             use_container_width=True,
             key=f"{prefixo_key}_btn_fluxo",
@@ -1191,7 +1278,6 @@ def renderizar_bloco_relatorios_exportacao(
     anos_opcoes = _obter_anos_disponiveis_relatorio(df_lancamentos)
     hoje = date.today()
 
-    st.markdown('<div class="ballet-card">', unsafe_allow_html=True)
     f_modo, f_val1, f_val2 = st.columns([1.1, 1.3, 1.3])
     modo_filtro = f_modo.selectbox("Filtrar por", ["Mês", "Período", "Ano"], key=f"{prefixo_key}_{aba_ativa}_modo")
 
@@ -1329,8 +1415,6 @@ def renderizar_bloco_relatorios_exportacao(
                 key=f"{prefixo_key}_fc_pdf",
                 use_container_width=True,
             )
-
-    st.markdown("</div>", unsafe_allow_html=True)
 
 
 def seletor_periodo_conferencia(
@@ -1974,6 +2058,13 @@ def renderizar_pagina_lancamentos(
                 df_view = df_view[mask].copy()
 
         ids = df_view["id"].dropna().astype(int).tolist()
+        id_alvo_qp = st.session_state.get("sel_id_lanc_edit")
+        if isinstance(id_alvo_qp, int) and id_alvo_qp in df_base["id"].dropna().astype(int).tolist() and id_alvo_qp not in ids:
+            df_view = pd.concat([df_base[df_base["id"] == id_alvo_qp], df_view], ignore_index=True).drop_duplicates(subset=["id"])
+            ids = df_view["id"].dropna().astype(int).tolist()
+        if isinstance(id_alvo_qp, int) and id_alvo_qp in ids:
+            st.session_state["sel_id_lanc_edit"] = id_alvo_qp
+
         id_sel = st.selectbox("ID do lançamento", ids if ids else [], key="sel_id_lanc_edit")
 
         renderizar_tabela_lancamentos(df_view.drop(columns=["_dt"], errors="ignore"))
@@ -2106,7 +2197,7 @@ def renderizar_pagina_alunas(
             registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
             st.success("Aluna adicionada.")
             st.rerun()
-        st.dataframe(formatar_df_br(df_alunas, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
+        renderizar_tabela_com_id_link(df_alunas, pagina_destino="Inserir aluna", ocultar_colunas={"ativa"}, col_nome_filtro="nome")
         if not df_alunas.empty and "nome" in df_alunas.columns:
             links_html = []
             for _, r in df_alunas.iterrows():
@@ -2131,8 +2222,12 @@ def renderizar_pagina_alunas(
         if texto_limpo_ou_vazio(busca):
             df_view = df_view[limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)].copy()
         ids = df_view["id"].dropna().astype(int).tolist()
+        id_alvo_qp = st.session_state.get("sel_id_aluna_edit")
+        if isinstance(id_alvo_qp, int) and id_alvo_qp in df_alunas["id"].dropna().astype(int).tolist() and id_alvo_qp not in ids:
+            df_view = pd.concat([df_alunas[df_alunas["id"] == id_alvo_qp], df_view], ignore_index=True).drop_duplicates(subset=["id"])
+            ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f2.selectbox("ID da aluna", ids if ids else [], key="sel_id_aluna_edit")
-        st.dataframe(formatar_df_br(df_view, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
+        renderizar_tabela_com_id_link(df_view, pagina_destino="Inserir aluna", ocultar_colunas={"ativa"}, col_nome_filtro="nome")
         if not ids or id_sel is None:
             st.info("Nenhuma aluna encontrada.")
             return
@@ -2219,7 +2314,7 @@ def renderizar_pagina_categorias(
             registrar_auditoria(sb, None, nome_limpo, "CRIAR_CATEGORIA", usuario_atual, tipo_c)
             st.success("Categoria adicionada.")
             st.rerun()
-        st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
+        renderizar_tabela_com_id_link(df_categorias, pagina_destino="Inserir categoria", col_nome_filtro="nome")
         if not df_categorias.empty and "nome" in df_categorias.columns:
             nomes_c = sorted({n for n in limpar_serie_texto_vazio(df_categorias["nome"]).tolist() if n})
             chips_c = "".join(renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", categoria=n) for n in nomes_c)
@@ -2238,8 +2333,12 @@ def renderizar_pagina_categorias(
         if texto_limpo_ou_vazio(busca):
             df_view = df_view[limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)].copy()
         ids = df_view["id"].dropna().astype(int).tolist()
+        id_alvo_qp = st.session_state.get("sel_id_cat_edit")
+        if isinstance(id_alvo_qp, int) and id_alvo_qp in df_categorias["id"].dropna().astype(int).tolist() and id_alvo_qp not in ids:
+            df_view = pd.concat([df_categorias[df_categorias["id"] == id_alvo_qp], df_view], ignore_index=True).drop_duplicates(subset=["id"])
+            ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f3.selectbox("ID da categoria", ids if ids else [], key="sel_id_cat_edit")
-        st.dataframe(formatar_df_br(df_view), use_container_width=True, hide_index=True)
+        renderizar_tabela_com_id_link(df_view, pagina_destino="Inserir categoria", col_nome_filtro="nome")
         if not ids or id_sel is None:
             st.info("Nenhuma categoria encontrada.")
             return
@@ -2336,34 +2435,57 @@ def renderizar_pagina_aprovacoes_admin(sb: Client, usuario_atual: str, eh_admin:
 
 def _aplicar_atalhos_query_params(menu_paginas: list[str]) -> str | None:
     try:
-        pag_qp = st.query_params.get("pagina")
-        if isinstance(pag_qp, list):
-            pag_qp = pag_qp[0] if pag_qp else None
-        aluna_qp = st.query_params.get("aluna")
-        if isinstance(aluna_qp, list):
-            aluna_qp = aluna_qp[0] if aluna_qp else None
-        cat_qp = st.query_params.get("categoria")
-        if isinstance(cat_qp, list):
-            cat_qp = cat_qp[0] if cat_qp else None
-        rel_aba_qp = st.query_params.get("rel_aba")
-        if isinstance(rel_aba_qp, list):
-            rel_aba_qp = rel_aba_qp[0] if rel_aba_qp else None
+        def _qp(chave: str) -> str | None:
+            val = st.query_params.get(chave)
+            if isinstance(val, list):
+                val = val[0] if val else None
+            return str(val) if val else None
+
+        pag_qp = _qp("pagina")
+        aluna_qp = _qp("aluna")
+        cat_qp = _qp("categoria")
+        rel_aba_qp = _qp("rel_aba")
+        edit_id_qp = _qp("edit_id")
+        aba_qp = _qp("aba")
+        busca_qp = _qp("busca")
+        tipo_qp = _qp("tipo")
     except Exception:
         return None
 
-    if aluna_qp:
-        st.session_state["lanc_modo_aba"] = "editar"
-        st.session_state["edit_busca_prefill"] = str(aluna_qp)
-    elif cat_qp:
-        st.session_state["lanc_modo_aba"] = "editar"
-        st.session_state["edit_busca_prefill"] = str(cat_qp)
-
     if rel_aba_qp in {"entradas", "saidas", "fluxo"}:
-        st.session_state["conf_rel_aba_ativa"] = str(rel_aba_qp)
-        st.session_state["resumo_rel_aba_ativa"] = str(rel_aba_qp)
+        st.session_state["conf_rel_aba_ativa"] = rel_aba_qp
+        st.session_state["resumo_rel_aba_ativa"] = rel_aba_qp
+
+    if pag_qp == "Lançamentos":
+        if aba_qp == "editar" or aluna_qp or cat_qp or edit_id_qp:
+            st.session_state["lanc_modo_aba"] = "editar"
+        if busca_qp:
+            st.session_state["edit_busca_prefill"] = busca_qp
+        elif aluna_qp:
+            st.session_state["edit_busca_prefill"] = aluna_qp
+        elif cat_qp:
+            st.session_state["edit_busca_prefill"] = cat_qp
+        if tipo_qp in {"ENTRADA", "SAIDA"}:
+            st.session_state["edit_filtro_tipo"] = tipo_qp
+        if edit_id_qp and edit_id_qp.isdigit():
+            st.session_state["sel_id_lanc_edit"] = int(edit_id_qp)
+    elif pag_qp == "Inserir aluna":
+        if aba_qp == "editar" or edit_id_qp:
+            st.session_state["alunas_modo_aba"] = "editar"
+        if busca_qp:
+            st.session_state["aluna_busca_edit"] = busca_qp
+        if edit_id_qp and edit_id_qp.isdigit():
+            st.session_state["sel_id_aluna_edit"] = int(edit_id_qp)
+    elif pag_qp == "Inserir categoria":
+        if aba_qp == "editar" or edit_id_qp:
+            st.session_state["cats_modo_aba"] = "editar"
+        if busca_qp:
+            st.session_state["cat_busca_edit"] = busca_qp
+        if edit_id_qp and edit_id_qp.isdigit():
+            st.session_state["sel_id_cat_edit"] = int(edit_id_qp)
 
     if pag_qp and pag_qp in menu_paginas:
-        return str(pag_qp)
+        return pag_qp
     return None
 
 
