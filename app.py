@@ -237,16 +237,24 @@ st.markdown(
         border: 1px solid var(--border-rose);
         border-top: 3px solid var(--accent);
         border-radius: 14px;
-        padding: 14px 18px;
+        padding: 12px 14px;
         box-shadow: 0 4px 14px rgba(157, 59, 99, 0.05);
+        min-width: 0;
     }
     [data-testid="stMetricLabel"] {
         color: var(--muted) !important;
         font-weight: 600;
+        font-size: 0.85rem !important;
+        white-space: nowrap;
     }
     [data-testid="stMetricValue"] {
         color: var(--accent-dark) !important;
         font-weight: 700;
+        font-size: clamp(1.1rem, 1.45vw, 1.55rem) !important;
+        line-height: 1.2 !important;
+        white-space: nowrap !important;
+        overflow: visible !important;
+        text-overflow: clip !important;
     }
 
     .ballet-card {
@@ -1826,7 +1834,7 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     qtd_ok = int((df_filt["_conf"] == "OK").sum())
     qtd_erro = int((df_filt["_conf"] == "ERRO").sum())
 
-    k1, k2, k3, k4, k5 = st.columns(5)
+    k1, k2, k3, k4, k5 = st.columns([0.85, 0.85, 1.2, 1.2, 1.2])
     k1.metric("Alunas", len(df_alunas))
     k2.metric("Categorias", len(df_categorias))
     k3.metric("Entradas", formatar_moeda(entradas), delta=f"{len(df_ent)} lanç.", delta_color="normal")
@@ -1911,9 +1919,6 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
                 f'<div class="ballet-card"><strong>Acesso rápido por aluna (abre em nova página)</strong><br>{chips}</div>',
                 unsafe_allow_html=True,
             )
-
-    rotulo = f"Mês/Ano: {mes_sel}" if (modo_resumo == "Mês/Ano" and mes_sel != "Todos") else "Todo o período"
-    renderizar_bloco_relatorios_exportacao(df_base, rotulo_periodo=rotulo, prefixo_key="resumo_rel")
 
 
 def renderizar_pagina_lancamentos(
@@ -2454,7 +2459,6 @@ def _aplicar_atalhos_query_params(menu_paginas: list[str]) -> str | None:
 
     if rel_aba_qp in {"entradas", "saidas", "fluxo"}:
         st.session_state["conf_rel_aba_ativa"] = rel_aba_qp
-        st.session_state["resumo_rel_aba_ativa"] = rel_aba_qp
 
     if pag_qp == "Lançamentos":
         if aba_qp == "editar" or aluna_qp or cat_qp or edit_id_qp:
