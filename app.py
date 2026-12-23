@@ -506,6 +506,56 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def parse_moeda_digitada(valor: object) -> float:
+    if valor is None:
+        return 0.0
+    if isinstance(valor, (int, float)) and not isinstance(valor, bool):
+        return 0.0 if np.isnan(valor) else float(valor)
+    txt = str(valor).replace("R$", "").replace("\u00a0", "").strip()
+    if not txt:
+        return 0.0
+    txt = re.sub(r"[^\d,.-]", "", txt)
+    if not txt:
+        return 0.0
+    if "," in txt and "." in txt:
+        txt = txt.replace(".", "").replace(",", ".")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    elif re.fullmatch(r"-?\d+\.\d{1,2}", txt):
+        pass
+    elif "." in txt:
+        txt = txt.replace(".", "")
+    try:
+        num = float(txt)
+        return 0.0 if np.isnan(num) else float(num)
+    except ValueError:
+        return 0.0
+
+
+def renderizar_campo_valor_moeda_br(seq: int) -> float:
+    chave_txt = f"lanc_valor_txt_{seq}"
+    if chave_txt not in st.session_state:
+        st.session_state[chave_txt] = ""
+
+    def _formatar_ao_alterar() -> None:
+        atual_txt = str(st.session_state.get(chave_txt, "") or "").strip()
+        if not atual_txt:
+            return
+        parsed = parse_moeda_digitada(atual_txt)
+        st.session_state[chave_txt] = formatar_moeda(parsed)
+
+    valor_digitado = st.text_input(
+        "Valor (R$)",
+        placeholder="Ex.: 250 ou 1250,50",
+        key=chave_txt,
+        on_change=_formatar_ao_alterar,
+    )
+    valor_num = parse_moeda_digitada(valor_digitado)
+    if valor_digitado.strip():
+        st.caption(f"Formatado: **{formatar_moeda(valor_num)}**")
+    return valor_num
+
+
 def formatar_df_br(
     df: pd.DataFrame,
     ocultar_colunas: set[str] | None = None,
@@ -1797,21 +1847,6 @@ def main() -> None:
                         if "id" in df_categorias.columns and pd.notna(row.get("id")):
                             mapa_cat_id_por_tipo[(tipo_c, nome)] = int(row["id"])
 
-            descricoes_por_tipo: dict[str, list[str]] = {"ENTRADA": [], "SAIDA": []}
-            if not df_lancamentos.empty and "descricao" in df_lancamentos.columns:
-                for _, row in df_lancamentos.iterrows():
-                    tipo_l = str(row.get("tipo", "")).strip().upper()
-                    desc_l = str(row.get("descricao", "") or "").strip()
-                    if (
-                        tipo_l in ("ENTRADA", "SAIDA")
-                        and desc_l
-                        and desc_l.lower() not in VALORES_INVALIDOS_ALUNA
-                        and desc_l not in descricoes_por_tipo[tipo_l]
-                    ):
-                        descricoes_por_tipo[tipo_l].append(desc_l)
-                descricoes_por_tipo["ENTRADA"].sort()
-                descricoes_por_tipo["SAIDA"].sort()
-
             formas_pgto = [
                 "PIX",
                 "DINHEIRO",
@@ -1869,19 +1904,9 @@ def main() -> None:
                         placeholder_outros="Digite a categoria (Outros)",
                     )
 
-                    sug_desc = select_pesquisavel_opcional(
-                        label=f"Sugestões de descrição ({tipo_lanc})",
-                        opcoes=descricoes_por_tipo.get(tipo_lanc, []),
-                        key_select=f"lanc_desc_sug_{seq}_{tipo_lanc}",
-                        placeholder="Escolha uma descrição existente ou escreva abaixo...",
-                    )
-                    chave_desc_txt = f"lanc_desc_{seq}"
-                    if sug_desc and st.session_state.get(f"lanc_desc_sug_last_{seq}") != sug_desc:
-                        st.session_state[chave_desc_txt] = sug_desc
-                        st.session_state[f"lanc_desc_sug_last_{seq}"] = sug_desc
-                    descricao = st.text_input("Descrição", key=chave_desc_txt)
+                    descricao = st.text_input("Descrição", key=f"lanc_desc_{seq}")
 
-                    col_o, col_p, col_v, col_d = st.columns([1.0, 1.2, 1.0, 1.1])
+                    col_o, col_p, col_v, col_d = st.columns([1.0, 1.2, 1.15, 1.1])
                     with col_o:
                         origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
                     with col_p:
@@ -1889,9 +1914,7 @@ def main() -> None:
                             "Forma de pagamento", formas_pgto, key=f"lanc_forma_{seq}"
                         )
                     with col_v:
-                        valor = st.number_input(
-                            "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
-                        )
+                        valor = renderizar_campo_valor_moeda_br(seq)
                     with col_d:
                         try:
                             data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
