@@ -124,6 +124,16 @@ st.markdown(
         border-radius: 12px;
         padding: 12px 16px;
     }
+    .st-key-btn_tipo_entrada button[kind="primary"] {
+        background-color: #16a34a !important;
+        border-color: #16a34a !important;
+        color: #ffffff !important;
+    }
+    .st-key-btn_tipo_saida button[kind="primary"] {
+        background-color: #dc2626 !important;
+        border-color: #dc2626 !important;
+        color: #ffffff !important;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -1502,21 +1512,7 @@ def renderizar_pagina_lancamentos(
         if "lanc_tipo_btn" not in st.session_state:
             st.session_state["lanc_tipo_btn"] = "ENTRADA"
 
-        aluna_sel = st.selectbox(
-            "Nome / Aluna",
-            options=[""] + lista_alunas + ["Outro"],
-            index=0,
-            placeholder="Digite para pesquisar ou selecione...",
-            key="lanc_aluna_sel",
-        )
-        cat_sel = st.selectbox(
-            "Categoria",
-            options=[""] + lista_cats,
-            index=0,
-            placeholder="Digite para pesquisar ou selecione...",
-            key="lanc_cat_sel",
-        )
-
+        # 1.ª opção: Tipo (ENTRADA ou SAÍDA)
         st.caption("Tipo")
         t1, t2 = st.columns(2)
         if t1.button(
@@ -1538,6 +1534,21 @@ def renderizar_pagina_lancamentos(
 
         tipo_l = st.session_state["lanc_tipo_btn"]
         st.success(f"Selecionado: {'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'}")
+
+        aluna_sel = st.selectbox(
+            "Nome / Aluna",
+            options=[""] + lista_alunas + ["Outro"],
+            index=0,
+            placeholder="Digite para pesquisar ou selecione...",
+            key="lanc_aluna_sel",
+        )
+        cat_sel = st.selectbox(
+            "Categoria",
+            options=[""] + lista_cats,
+            index=0,
+            placeholder="Digite para pesquisar ou selecione...",
+            key="lanc_cat_sel",
+        )
 
         with st.form("form_novo_lancamento_layout"):
             o1, o2 = st.columns(2)
