@@ -31,6 +31,7 @@ TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
+CATEGORIA_TRANSF_SISBANK = "TRANSFERENCIA_SISBANK"
 COLUNAS_OCULTAS_TELA = {
     "responsavel_aluna",
     "aluna_id",
@@ -654,6 +655,119 @@ def parse_valor_br(serie: pd.Series) -> pd.Series:
         res.loc[idx_rest] = pd.to_numeric(s_r, errors="coerce").fillna(0.0)
 
     return res
+
+
+def calcular_resumo_dia_sisbank(
+    df_lancamentos: pd.DataFrame,
+    data_iso: str,
+    transf_entrada_dia: float = 0.0,
+    transf_saida_dia: float = 0.0,
+) -> dict:
+    if df_lancamentos.empty:
+        ent_op = sai_op = 0.0
+        ent_sb_op = 0.0
+        linhas_transf_ent = 0.0
+        linhas_transf_sai = 0.0
+    else:
+        dt_serie = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
+        mask_dia = dt_serie.dt.strftime("%Y-%m-%d") == data_iso
+        df_dia = df_lancamentos[mask_dia]
+
+        cat_u = df_dia.get("categoria", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
+        tipo_u = df_dia.get("tipo", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
+        orig_u = df_dia.get("origem", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
+        vals = pd.to_numeric(df_dia.get("valor", 0), errors="coerce").fillna(0.0).abs()
+
+        mask_transf = cat_u == CATEGORIA_TRANSF_SISBANK
+        mask_op = ~mask_transf
+
+        ent_op = float(vals[mask_op & (tipo_u == "ENTRADA")].sum())
+        sai_op = float(vals[mask_op & (tipo_u == "SAIDA")].sum())
+        ent_sb_op = float(vals[mask_op & (tipo_u == "ENTRADA") & (orig_u == "SISBANK")].sum())
+        linhas_transf_ent = float(vals[mask_transf & (tipo_u == "ENTRADA")].sum())
+        linhas_transf_sai = float(vals[mask_transf & (tipo_u == "SAIDA")].sum())
+
+    t_ent = float(transf_entrada_dia or 0.0)
+    t_sai = float(transf_saida_dia or 0.0)
+    return {
+        "entradas_operacionais": ent_op,
+        "saidas_operacionais": sai_op,
+        "entradas_sisbank_operacionais": ent_sb_op,
+        "transf_entrada": t_ent,
+        "transf_saida": t_sai,
+        "dif_transf": t_ent - t_sai,
+        "linhas_transf_entrada_registradas": linhas_transf_ent,
+        "linhas_transf_saida_registradas": linhas_transf_sai,
+        "saldo_operacional": ent_op - sai_op,
+    }
+
+
+def sincronizar_transferencias_sisbank_dia(
+    sb: Client,
+    df_lancamentos: pd.DataFrame,
+    data_iso: str,
+    transf_entrada: float,
+    transf_saida: float,
+    usuario: str,
+) -> tuple[bool, str]:
+    """Atualiza ou cria os lançamentos técnicos de transferência do dia sem duplicar."""
+    t_ent = round(float(transf_entrada or 0.0), 2)
+    t_sai = round(float(transf_saida or 0.0), 2)
+
+    existentes_ent: list[int] = []
+    existentes_sai: list[int] = []
+    if not df_lancamentos.empty and "id" in df_lancamentos.columns:
+        dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
+        cat_s = df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
+        tipo_s = df_lancamentos.get("tipo", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
+        sub = df_lancamentos[(dt_s.dt.strftime("%Y-%m-%d") == data_iso) & (cat_s == CATEGORIA_TRANSF_SISBANK)]
+        for _, r in sub.iterrows():
+            lid = int(r["id"])
+            if str(r.get("tipo", "")).upper().strip() == "ENTRADA":
+                existentes_ent.append(lid)
+            elif str(r.get("tipo", "")).upper().strip() == "SAIDA":
+                existentes_sai.append(lid)
+
+    def _upsert_perna(tipo_perna: str, valor_perna: float, ids_existentes: list[int]) -> None:
+        if valor_perna <= 0:
+            for lid in ids_existentes:
+                sb.table("lancamentos").delete().eq("id", lid).execute()
+            return
+
+        payload = {
+            "data": data_iso,
+            "tipo": tipo_perna,
+            "origem": "SISBANK",
+            "forma_pagamento": "TRANSFERENCIA",
+            "categoria": CATEGORIA_TRANSF_SISBANK,
+            "aluna_nome_outros": "SISBANK",
+            "descricao": f"Transferência SisBank ({tipo_perna.lower()}) — resumo diário",
+            "valor": float(valor_perna),
+            "conferencia": "OK",
+        }
+        if ids_existentes:
+            alvo_id = ids_existentes[0]
+            sb.table("lancamentos").update(payload).eq("id", alvo_id).execute()
+            for extra_id in ids_existentes[1:]:
+                sb.table("lancamentos").delete().eq("id", extra_id).execute()
+        else:
+            sb.table("lancamentos").insert(payload).execute()
+
+    try:
+        _upsert_perna("ENTRADA", t_ent, existentes_ent)
+        _upsert_perna("SAIDA", t_sai, existentes_sai)
+        dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+        registrar_auditoria(
+            sb=sb,
+            lancamento_id=None,
+            titulo_snapshot=f"Transf. SisBank {dt_br}",
+            acao="SYNC_TRANSF_SISBANK",
+            usuario=usuario,
+            resumo_alteracoes=f"Entrada={formatar_moeda(t_ent)} | Saída={formatar_moeda(t_sai)}",
+        )
+        return True, f"Transferências do dia {dt_br} sincronizadas (Entrada: {formatar_moeda(t_ent)} | Saída: {formatar_moeda(t_sai)})."
+    except Exception as exc:
+        return False, f"Falha ao sincronizar transferências do dia: {exc}"
 
 
 def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
@@ -1655,17 +1769,22 @@ def renderizar_painel_resumo(
         ).str.lower()
         df_filtrado = df_filtrado[alvo.str.contains(busca_res, regex=False)].copy()
 
-    entradas = float(df_filtrado.loc[df_filtrado["_tipo"] == "ENTRADA", "_val"].sum())
-    saidas = float(df_filtrado.loc[df_filtrado["_tipo"] == "SAIDA", "_val"].sum())
+    mask_op_res = df_filtrado["categoria_resolvida"].astype(str).str.upper().str.strip() != CATEGORIA_TRANSF_SISBANK
+    df_res_op = df_filtrado[mask_op_res]
+
+    entradas = float(df_res_op.loc[df_res_op["_tipo"] == "ENTRADA", "_val"].sum())
+    saidas = float(df_res_op.loc[df_res_op["_tipo"] == "SAIDA", "_val"].sum())
     saldo = entradas - saidas
-    qtd_ent = int((df_filtrado["_tipo"] == "ENTRADA").sum())
-    qtd_sai = int((df_filtrado["_tipo"] == "SAIDA").sum())
+    qtd_ent = int((df_res_op["_tipo"] == "ENTRADA").sum())
+    qtd_sai = int((df_res_op["_tipo"] == "SAIDA").sum())
     ticket_ent = entradas / qtd_ent if qtd_ent > 0 else 0.0
 
     delta_saldo_txt = None
     if not df_anterior.empty:
-        ent_ant = float(df_anterior.loc[df_anterior["_tipo"] == "ENTRADA", "_val"].sum())
-        sai_ant = float(df_anterior.loc[df_anterior["_tipo"] == "SAIDA", "_val"].sum())
+        cat_ant = df_anterior.get("categoria", pd.Series("", index=df_anterior.index)).fillna("").astype(str).str.upper().str.strip()
+        df_ant_op = df_anterior[cat_ant != CATEGORIA_TRANSF_SISBANK]
+        ent_ant = float(df_ant_op.loc[df_ant_op["_tipo"] == "ENTRADA", "_val"].sum())
+        sai_ant = float(df_ant_op.loc[df_ant_op["_tipo"] == "SAIDA", "_val"].sum())
         saldo_ant = ent_ant - sai_ant
         diff_saldo = saldo - saldo_ant
         sinal = "+" if diff_saldo >= 0 else ""
@@ -1682,7 +1801,7 @@ def renderizar_painel_resumo(
         extra_foco += f" | Tipo: **{tipo_res}**"
 
     st.caption(
-        f"Recorte ativo: **{rotulo_periodo}**{extra_foco} | Base total: {total_lanc_base} lançamentos"
+        f"Recorte ativo: **{rotulo_periodo}**{extra_foco} | Base total: {total_lanc_base} lançamentos (transferências SisBank isoladas)"
     )
 
     k1, k2, k3, k4, k5 = st.columns(5)
@@ -1738,7 +1857,7 @@ def renderizar_painel_resumo(
         if tipo_res == "SAIDA":
             st.info("Filtro em SAIDA: entradas não incluídas neste recorte.")
         else:
-            df_e_pizza = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
+            df_e_pizza = df_res_op[df_res_op["_tipo"] == "ENTRADA"]
             grp_e = df_e_pizza.groupby("categoria_resolvida")["_val"].sum()
             renderizar_pizza_matplotlib(
                 labels=list(grp_e.index),
@@ -1749,7 +1868,7 @@ def renderizar_painel_resumo(
             )
 
     with g3:
-        df_s_pizza = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
+        df_s_pizza = df_res_op[df_res_op["_tipo"] == "SAIDA"]
         if df_s_pizza.empty:
             st.info("Sem saídas no período.")
         else:
@@ -1765,7 +1884,7 @@ def renderizar_painel_resumo(
     e_col, s_col = st.columns(2)
     with e_col:
         st.markdown("#### Resumo de Entradas por categoria")
-        df_e = df_filtrado[df_filtrado["_tipo"] == "ENTRADA"]
+        df_e = df_res_op[df_res_op["_tipo"] == "ENTRADA"]
         if df_e.empty:
             st.info("Sem entradas no período.")
         else:
@@ -1781,7 +1900,7 @@ def renderizar_painel_resumo(
 
     with s_col:
         st.markdown("#### Resumo de Saídas por descrição / categoria")
-        df_s = df_filtrado[df_filtrado["_tipo"] == "SAIDA"]
+        df_s = df_res_op[df_res_op["_tipo"] == "SAIDA"]
         if df_s.empty:
             st.info("Sem saídas no período.")
         else:
@@ -2050,6 +2169,62 @@ def main() -> None:
                             data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
                         except TypeError:
                             data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
+
+                    if origem_lanc == "SISBANK":
+                        data_iso_ref = data_ref.strftime("%Y-%m-%d")
+                        res_sb = calcular_resumo_dia_sisbank(df_lancamentos, data_iso_ref)
+                        with st.container(border=True):
+                            st.markdown(f"**Transferências SisBank do dia ({data_ref.strftime('%d/%m/%Y')})**")
+                            st.caption(
+                                "Não assume automaticamente que transferência == total SisBank (ex.: abatimentos como pagamento do sistema). "
+                                "Saída de transferência pode ser diferente da entrada."
+                            )
+                            ts1, ts2, ts3 = st.columns(3)
+                            ts1.metric("Entradas SisBank (op.)", formatar_moeda(res_sb["entradas_sisbank_operacionais"]))
+                            ts2.metric("Transf. Entrada registada", formatar_moeda(res_sb["linhas_transf_entrada_registradas"]))
+                            ts3.metric("Transf. Saída registada", formatar_moeda(res_sb["linhas_transf_saida_registradas"]))
+
+                            tc1, tc2, tc3 = st.columns([1.2, 1.2, 1.2])
+                            with tc1:
+                                transf_ent_input = st.number_input(
+                                    "Entrada transf. (R$)",
+                                    min_value=0.0,
+                                    step=10.0,
+                                    format="%.2f",
+                                    value=float(res_sb["linhas_transf_entrada_registradas"] or res_sb["entradas_sisbank_operacionais"]),
+                                    key=f"transf_ent_dia_{data_iso_ref}",
+                                )
+                            with tc2:
+                                transf_sai_input = st.number_input(
+                                    "Saída transf. (R$, livre)",
+                                    min_value=0.0,
+                                    step=10.0,
+                                    format="%.2f",
+                                    value=float(res_sb["linhas_transf_saida_registradas"]),
+                                    key=f"transf_sai_dia_{data_iso_ref}",
+                                )
+                            with tc3:
+                                st.write("")
+                                st.write("")
+                                if st.button(
+                                    "Sincronizar transf. do dia",
+                                    key=f"btn_sync_transf_{data_iso_ref}",
+                                    use_container_width=True,
+                                ):
+                                    ok_s, msg_s = sincronizar_transferencias_sisbank_dia(
+                                        sb=sb,
+                                        df_lancamentos=df_lancamentos,
+                                        data_iso=data_iso_ref,
+                                        transf_entrada=transf_ent_input,
+                                        transf_saida=transf_sai_input,
+                                        usuario=usuario_atual,
+                                    )
+                                    if ok_s:
+                                        st.session_state["lanc_feedback"] = msg_s
+                                        st.cache_data.clear()
+                                        st.rerun()
+                                    else:
+                                        st.error(msg_s)
 
                     if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                         nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
@@ -2889,7 +3064,14 @@ def main() -> None:
                                     .fillna("")
                                     .astype(str)
                                 )
-                                mask_sis_transf = txt_sis_ref.apply(_tem_transf)
+                                mask_sis_transf = txt_sis_ref.apply(_tem_transf) | (
+                                    df_sis.get("categoria", pd.Series("", index=df_sis.index))
+                                    .fillna("")
+                                    .astype(str)
+                                    .str.upper()
+                                    .str.strip()
+                                    == CATEGORIA_TRANSF_SISBANK
+                                )
                                 df_sis = df_sis[~mask_sis_transf].copy()
                             else:
                                 df_sis = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
@@ -3087,7 +3269,7 @@ def main() -> None:
                             if eh_planilha_fluxo_caixa_diario(df_ext):
                                 st.info(
                                     "Formato **Fluxo de Caixa diário** detectado — "
-                                    "comparando totais por dia com o sistema."
+                                    "comparando totais operacionais por dia (transferências SisBank excluídas do sistema)."
                                 )
                                 df_fc = parse_fluxo_caixa_diario(df_ext)
 
@@ -3138,16 +3320,25 @@ def main() -> None:
                                         .str.upper()
                                         .str.strip()
                                     )
+                                    cat_u_sis = (
+                                        df_sis.get("categoria", pd.Series("", index=df_sis.index))
+                                        .fillna("")
+                                        .astype(str)
+                                        .str.upper()
+                                        .str.strip()
+                                    )
+                                    df_sis_op = df_sis[cat_u_sis != CATEGORIA_TRANSF_SISBANK].copy()
                                 else:
                                     df_sis = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
+                                    df_sis_op = df_sis.copy()
 
                                 ent_fc = _agrupar_por_data_dt(df_fc, "ent_fc")
                                 sai_fc = _agrupar_por_data_dt(df_fc, "sai_fc")
                                 ent_sis = _agrupar_por_data_dt(
-                                    df_sis[df_sis["_tipo"] == "ENTRADA"], "_val"
+                                    df_sis_op[df_sis_op["_tipo"] == "ENTRADA"], "_val"
                                 )
                                 sai_sis = _agrupar_por_data_dt(
-                                    df_sis[df_sis["_tipo"] == "SAIDA"], "_val"
+                                    df_sis_op[df_sis_op["_tipo"] == "SAIDA"], "_val"
                                 )
 
                                 comp_op = (
