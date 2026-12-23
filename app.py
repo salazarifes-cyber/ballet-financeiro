@@ -2552,7 +2552,6 @@ def renderizar_pagina_alunas(
             registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, f"Mensalidade R$ {mens_a:.2f}, dia {int(dia_a)}")
             st.success("Aluna adicionada.")
             st.rerun()
-        renderizar_tabela_com_id_link(df_alunas, pagina_destino="Inserir aluna", ocultar_colunas={"ativa", "asaas_customer_id"}, col_nome_filtro="nome")
     else:
         st.markdown("### Editar / Excluir por ID")
         if df_alunas.empty or "id" not in df_alunas.columns:
@@ -2785,11 +2784,6 @@ def renderizar_pagina_categorias(
             registrar_auditoria(sb, None, nome_limpo, "CRIAR_CATEGORIA", usuario_atual, tipo_c)
             st.success("Categoria adicionada.")
             st.rerun()
-        renderizar_tabela_com_id_link(df_categorias, pagina_destino="Inserir categoria", col_nome_filtro="nome")
-        if not df_categorias.empty and "nome" in df_categorias.columns:
-            nomes_c = sorted({n for n in limpar_serie_texto_vazio(df_categorias["nome"]).tolist() if n})
-            chips_c = "".join(renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", categoria=n) for n in nomes_c)
-            st.markdown(f'<div class="ballet-card"><strong>Abrir lançamentos da categoria em nova página:</strong><br>{chips_c}</div>', unsafe_allow_html=True)
     else:
         st.markdown("### Editar / Excluir por ID")
         if df_categorias.empty or "id" not in df_categorias.columns:
