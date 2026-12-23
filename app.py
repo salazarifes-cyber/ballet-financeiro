@@ -48,6 +48,7 @@ COLUNAS_OCULTAS_TELA = {
     "categoria_id",
     "aluna_nome_outros",
     "categoria_nome_outros",
+    "ativa",
 }
 COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
@@ -575,6 +576,72 @@ def registrar_auditoria(
         st.warning(f"Operação concluída, mas não foi possível gravar o histórico: {exc}")
 
 
+# ---------------------------------------------------------------------------
+# Caixa de confirmação (Atualizar / Excluir) com @st.dialog + fallback
+# ---------------------------------------------------------------------------
+
+def _executar_acao_confirmada(sb: Client, acao_cfg: dict, usuario_atual: str) -> None:
+    tabela = acao_cfg["tabela"]
+    reg_id = int(acao_cfg["id"])
+    operacao = acao_cfg["operacao"]
+    rotulo = acao_cfg["rotulo"]
+    if operacao == "ATUALIZAR":
+        payload = acao_cfg["payload"]
+        sb.table(tabela).update(payload).eq("id", reg_id).execute()
+        prefixo = {"lancamentos": "EDITAR", "alunas": "EDITAR_ALUNA", "categorias": "EDITAR_CATEGORIA"}.get(tabela, "EDITAR")
+        registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, acao_cfg.get("resumo", "Atualizado"))
+        st.session_state["flash_sucesso"] = f"{rotulo} atualizado com sucesso."
+    else:
+        sb.table(tabela).delete().eq("id", reg_id).execute()
+        prefixo = {"lancamentos": "EXCLUIR", "alunas": "EXCLUIR_ALUNA", "categorias": "EXCLUIR_CATEGORIA"}.get(tabela, "EXCLUIR")
+        registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, "Excluído pelo admin")
+        st.session_state["flash_sucesso"] = f"{rotulo} excluído com sucesso."
+    st.session_state.pop("confirm_acao_pendente", None)
+    st.rerun()
+
+
+def _renderizar_corpo_confirmacao(sb: Client, acao_cfg: dict, usuario_atual: str, in_dialog: bool) -> None:
+    operacao = acao_cfg["operacao"]
+    rotulo = acao_cfg["rotulo"]
+    detalhes = acao_cfg.get("detalhes", [])
+    if operacao == "EXCLUIR":
+        st.warning(f"Tem certeza que deseja **excluir** {rotulo}? Esta ação não pode ser desfeita.")
+    else:
+        st.info(f"Confirma que deseja **atualizar** {rotulo} com os dados abaixo?")
+    for linha in detalhes:
+        st.write(f"• {linha}")
+    c1, c2 = st.columns(2)
+    lbl_ok = "Sim, excluir" if operacao == "EXCLUIR" else "Sim, atualizar"
+    if c1.button(lbl_ok, type="primary", use_container_width=True, key=f"confirm_sim_{in_dialog}_{acao_cfg['tabela']}_{acao_cfg['id']}"):
+        _executar_acao_confirmada(sb, acao_cfg, usuario_atual)
+    if c2.button("Cancelar", use_container_width=True, key=f"confirm_nao_{in_dialog}_{acao_cfg['tabela']}_{acao_cfg['id']}"):
+        st.session_state.pop("confirm_acao_pendente", None)
+        st.rerun()
+
+
+if hasattr(st, "dialog"):
+    @st.dialog("Confirmar ação")
+    def _dialog_confirmar_acao(sb: Client, acao_cfg: dict, usuario_atual: str) -> None:
+        _renderizar_corpo_confirmacao(sb, acao_cfg, usuario_atual, in_dialog=True)
+else:
+    _dialog_confirmar_acao = None
+
+
+def processar_confirmacao_pendente(sb: Client, usuario_atual: str) -> None:
+    flash = st.session_state.pop("flash_sucesso", None)
+    if flash:
+        st.success(flash)
+    acao_cfg = st.session_state.get("confirm_acao_pendente")
+    if not isinstance(acao_cfg, dict):
+        return
+    if _dialog_confirmar_acao is not None:
+        _dialog_confirmar_acao(sb, acao_cfg, usuario_atual)
+    else:
+        with st.container(border=True):
+            st.markdown("### Confirmar ação")
+            _renderizar_corpo_confirmacao(sb, acao_cfg, usuario_atual, in_dialog=False)
+
+
 def inserir_transferencia_manual_admin(
     sb: Client,
     data_iso: str,
@@ -646,8 +713,7 @@ def _filtrar_categorias_por_tipo(df_categorias: pd.DataFrame, tipo_lanc: str) ->
         aceitos = {"SAIDA", "SAÍDA", "SAIDAS", "DESPESA", "AMBOS"}
 
     mask = tipos_norm.isin(aceitos)
-    selecionadas = {n for n in nomes_col[mask].tolist() if n}
-    return sorted(selecionadas)
+    return sorted({n for n in nomes_col[mask].tolist() if n})
 
 
 # ---------------------------------------------------------------------------
@@ -1684,28 +1750,31 @@ def renderizar_pagina_lancamentos(
             upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_save or None}
             if eh_admin:
                 upd["descricao_erro"] = texto_limpo_ou_vazio(erro_e) or None
-            sb.table("lancamentos").update(upd).eq("id", int(id_sel)).execute()
-            registrar_auditoria(
-                sb,
-                int(id_sel),
-                f"Lançamento #{id_sel}",
-                "EDITAR",
-                usuario_atual,
-                f"conf={conf_e}, valor={valor_e}",
-            )
-            st.success("Lançamento atualizado.")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "lancamentos",
+                "id": int(id_sel),
+                "operacao": "ATUALIZAR",
+                "rotulo": f"Lançamento #{id_sel}",
+                "payload": upd,
+                "resumo": f"conf={conf_e}, valor={valor_e}",
+                "detalhes": [
+                    f"Valor: {formatar_moeda(valor_e)}",
+                    f"Conferência: {conf_e}",
+                    f"Descrição: {desc_save or '(vazio)'}",
+                ],
+            }
             st.rerun()
         if excluir_ed:
-            sb.table("lancamentos").delete().eq("id", int(id_sel)).execute()
-            registrar_auditoria(
-                sb,
-                int(id_sel),
-                f"Lançamento #{id_sel}",
-                "EXCLUIR",
-                usuario_atual,
-                "Removido pelo admin",
-            )
-            st.success("Lançamento excluído.")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "lancamentos",
+                "id": int(id_sel),
+                "operacao": "EXCLUIR",
+                "rotulo": f"Lançamento #{id_sel}",
+                "detalhes": [
+                    f"Categoria: {texto_limpo_ou_vazio(row_sel.get('categoria')) or '-'}",
+                    f"Valor atual: {formatar_moeda(float(pd.to_numeric(row_sel.get('valor'), errors='coerce') or 0.0))}",
+                ],
+            }
             st.rerun()
 
     else:
@@ -1724,7 +1793,7 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
     if modo_key not in st.session_state:
         st.session_state[modo_key] = "novo"
 
-    b1, b2, b3 = st.columns(3)
+    b1, b2 = st.columns(2)
     if b1.button(
         "+ Nova aluna",
         type="primary" if st.session_state[modo_key] == "novo" else "secondary",
@@ -1739,13 +1808,6 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
         key="btn_modo_editar_aluna",
     ):
         st.session_state[modo_key] = "editar"
-    if b3.button(
-        "Histórico de modificações",
-        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
-        use_container_width=True,
-        key="btn_modo_hist_aluna",
-    ):
-        st.session_state[modo_key] = "historico"
 
     modo_atual = st.session_state[modo_key]
 
@@ -1767,9 +1829,9 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
             registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
             st.success("Aluna adicionada.")
             st.rerun()
-        st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
+        st.dataframe(formatar_df_br(df_alunas, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
 
-    elif modo_atual == "editar":
+    else:
         st.markdown("### Editar / Excluir por ID")
         if df_alunas.empty or "id" not in df_alunas.columns:
             st.info("Sem alunas cadastradas.")
@@ -1785,7 +1847,7 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
         ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f2.selectbox("ID da aluna", ids if ids else [], key="sel_id_aluna_edit")
 
-        st.dataframe(formatar_df_br(df_view), use_container_width=True, hide_index=True)
+        st.dataframe(formatar_df_br(df_view, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
         if not ids or id_sel is None:
             st.info("Nenhuma aluna encontrada.")
             return
@@ -1793,12 +1855,9 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
         row_sel = df_view[df_view["id"] == id_sel].iloc[0]
         nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
         resp_atual = texto_limpo_ou_vazio(row_sel.get("responsavel"))
-        ativa_atual = bool(row_sel.get("ativa", True)) if "ativa" in df_view.columns else True
 
         with st.form(f"form_editar_aluna_{id_sel}"):
-            c1, c2 = st.columns([2, 1])
-            nome_e = c1.text_input("Nome da aluna", value=nome_atual)
-            ativa_e = c2.checkbox("Ativa", value=ativa_atual) if "ativa" in df_view.columns else True
+            nome_e = st.text_input("Nome da aluna", value=nome_atual)
             resp_e = st.text_input("Responsável (opcional)", value=resp_atual) if "responsavel" in df_view.columns else resp_atual
             b_upd, b_del = st.columns(2)
             guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
@@ -1810,28 +1869,30 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
                 st.warning("O nome não pode ficar vazio.")
                 return
             upd = {"nome": nome_save}
+            detalhes = [f"Nome: {nome_save}"]
             if "responsavel" in df_view.columns:
-                upd["responsavel"] = texto_limpo_ou_vazio(resp_e) or None
-            if "ativa" in df_view.columns:
-                upd["ativa"] = bool(ativa_e)
-            sb.table("alunas").update(upd).eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Aluna #{id_sel} — {nome_save}", "EDITAR_ALUNA", usuario_atual, f"ativa={ativa_e}")
-            st.success("Aluna atualizada.")
+                resp_save = texto_limpo_ou_vazio(resp_e)
+                upd["responsavel"] = resp_save or None
+                detalhes.append(f"Responsável: {resp_save or '(vazio)'}")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "alunas",
+                "id": int(id_sel),
+                "operacao": "ATUALIZAR",
+                "rotulo": f"Aluna #{id_sel} — {nome_save}",
+                "payload": upd,
+                "resumo": f"nome={nome_save}",
+                "detalhes": detalhes,
+            }
             st.rerun()
         if excluir_ed:
-            sb.table("alunas").delete().eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Aluna #{id_sel} — {nome_atual}", "EXCLUIR_ALUNA", usuario_atual, "Removida pelo admin")
-            st.success("Aluna excluída.")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "alunas",
+                "id": int(id_sel),
+                "operacao": "EXCLUIR",
+                "rotulo": f"Aluna #{id_sel} — {nome_atual}",
+                "detalhes": [f"Nome atual: {nome_atual}"],
+            }
             st.rerun()
-
-    else:
-        st.markdown("### Histórico de modificações")
-        df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
-        if df_aud.empty:
-            st.info("Sem registos de auditoria.")
-        else:
-            mask = limpar_serie_texto_vazio(df_aud.get("acao", pd.Series("", index=df_aud.index))).str.contains("ALUNA", case=False, na=False)
-            st.dataframe(formatar_df_br(df_aud[mask].tail(200)), use_container_width=True, hide_index=True)
 
 
 def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
@@ -1841,7 +1902,7 @@ def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuari
     if modo_key not in st.session_state:
         st.session_state[modo_key] = "novo"
 
-    b1, b2, b3 = st.columns(3)
+    b1, b2 = st.columns(2)
     if b1.button(
         "+ Nova categoria",
         type="primary" if st.session_state[modo_key] == "novo" else "secondary",
@@ -1856,13 +1917,6 @@ def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuari
         key="btn_modo_editar_cat",
     ):
         st.session_state[modo_key] = "editar"
-    if b3.button(
-        "Histórico de modificações",
-        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
-        use_container_width=True,
-        key="btn_modo_hist_cat",
-    ):
-        st.session_state[modo_key] = "historico"
 
     modo_atual = st.session_state[modo_key]
 
@@ -1883,7 +1937,7 @@ def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuari
             st.rerun()
         st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
 
-    elif modo_atual == "editar":
+    else:
         st.markdown("### Editar / Excluir por ID")
         if df_categorias.empty or "id" not in df_categorias.columns:
             st.info("Sem categorias cadastradas.")
@@ -1926,24 +1980,25 @@ def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuari
             if not nome_save:
                 st.warning("O nome não pode ficar vazio.")
                 return
-            sb.table("categorias").update({"nome": nome_save, "tipo": tipo_e}).eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Categoria #{id_sel} — {nome_save}", "EDITAR_CATEGORIA", usuario_atual, tipo_e)
-            st.success("Categoria atualizada.")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "categorias",
+                "id": int(id_sel),
+                "operacao": "ATUALIZAR",
+                "rotulo": f"Categoria #{id_sel} — {nome_save}",
+                "payload": {"nome": nome_save, "tipo": tipo_e},
+                "resumo": f"nome={nome_save}, tipo={tipo_e}",
+                "detalhes": [f"Nome: {nome_save}", f"Tipo: {tipo_e}"],
+            }
             st.rerun()
         if excluir_ed:
-            sb.table("categorias").delete().eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Categoria #{id_sel} — {nome_atual}", "EXCLUIR_CATEGORIA", usuario_atual, "Removida pelo admin")
-            st.success("Categoria excluída.")
+            st.session_state["confirm_acao_pendente"] = {
+                "tabela": "categorias",
+                "id": int(id_sel),
+                "operacao": "EXCLUIR",
+                "rotulo": f"Categoria #{id_sel} — {nome_atual}",
+                "detalhes": [f"Nome atual: {nome_atual}", f"Tipo: {tipo_atual}"],
+            }
             st.rerun()
-
-    else:
-        st.markdown("### Histórico de modificações")
-        df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
-        if df_aud.empty:
-            st.info("Sem registos de auditoria.")
-        else:
-            mask = limpar_serie_texto_vazio(df_aud.get("acao", pd.Series("", index=df_aud.index))).str.contains("CATEGORIA", case=False, na=False)
-            st.dataframe(formatar_df_br(df_aud[mask].tail(200)), use_container_width=True, hide_index=True)
 
 
 def renderizar_pagina_transferencias_admin(sb: Client, df_lancamentos: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
@@ -2026,6 +2081,7 @@ def main() -> None:
                 st.rerun()
 
         renderizar_cabecalho_marca()
+        processar_confirmacao_pendente(sb, usuario_atual)
         df_alunas = carregar_tabela(sb, "alunas")
         df_categorias = carregar_tabela(sb, "categorias")
         df_lancamentos = carregar_tabela(sb, "lancamentos")
