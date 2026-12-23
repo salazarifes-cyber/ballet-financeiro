@@ -64,7 +64,6 @@ CAMINHOS_LOGO = [
 ]
 
 _RE_DATA = re.compile(r"\d{2}/\d{2}/\d{4}")
-_RE_MOEDA = re.compile(r"-?R\$\s*[\d.,]+")
 _RE_MOEDA_PDF = re.compile(r"(-?\s*R\$\s*[\d.,]+)")
 
 
@@ -657,81 +656,6 @@ def parse_valor_br(serie: pd.Series) -> pd.Series:
     return res
 
 
-def calcular_transf_automatica_dia(df_lancamentos: pd.DataFrame, data_iso: str) -> tuple[float, float]:
-    """Calcula entrada e saída automáticas de transferência do dia com abatimento de saída SisBank."""
-    if df_lancamentos.empty:
-        return 0.0, 0.0
-    dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
-    df_d = df_lancamentos[dt_s.dt.strftime("%Y-%m-%d") == data_iso]
-    if df_d.empty:
-        return 0.0, 0.0
-
-    cat_u = df_d.get("categoria", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
-    tipo_u = df_d.get("tipo", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
-    orig_u = df_d.get("origem", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
-    vals = pd.to_numeric(df_d.get("valor", 0), errors="coerce").fillna(0.0).abs()
-
-    mask_op = (orig_u == "SISBANK") & (cat_u != CATEGORIA_TRANSF_SISBANK)
-    ent_sb = float(vals[mask_op & (tipo_u == "ENTRADA")].sum())
-    sai_sb = float(vals[mask_op & (tipo_u == "SAIDA")].sum())
-
-    base_transf = max(0.0, round(ent_sb - sai_sb, 2))
-    return base_transf, base_transf
-
-
-def calcular_resumo_dia_sisbank(
-    df_lancamentos: pd.DataFrame,
-    data_iso: str,
-    transf_entrada_dia: float = 0.0,
-    transf_saida_dia: float = 0.0,
-) -> dict:
-    if df_lancamentos.empty:
-        ent_op = sai_op = 0.0
-        ent_sb_op = sai_sb_op = 0.0
-        linhas_transf_ent = 0.0
-        linhas_transf_sai = 0.0
-    else:
-        dt_serie = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
-        mask_dia = dt_serie.dt.strftime("%Y-%m-%d") == data_iso
-        df_dia = df_lancamentos[mask_dia]
-
-        cat_u = df_dia.get("categoria", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
-        tipo_u = df_dia.get("tipo", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
-        orig_u = df_dia.get("origem", pd.Series("", index=df_dia.index)).fillna("").astype(str).str.upper().str.strip()
-        vals = pd.to_numeric(df_dia.get("valor", 0), errors="coerce").fillna(0.0).abs()
-
-        mask_transf = cat_u == CATEGORIA_TRANSF_SISBANK
-        mask_op = ~mask_transf
-
-        ent_op = float(vals[mask_op & (tipo_u == "ENTRADA")].sum())
-        sai_op = float(vals[mask_op & (tipo_u == "SAIDA")].sum())
-        ent_sb_op = float(vals[mask_op & (tipo_u == "ENTRADA") & (orig_u == "SISBANK")].sum())
-        sai_sb_op = float(vals[mask_op & (tipo_u == "SAIDA") & (orig_u == "SISBANK")].sum())
-        linhas_transf_ent = float(vals[mask_transf & (tipo_u == "ENTRADA")].sum())
-        linhas_transf_sai = float(vals[mask_transf & (tipo_u == "SAIDA")].sum())
-
-    t_ent = float(transf_entrada_dia or 0.0)
-    t_sai = float(transf_saida_dia or 0.0)
-    return {
-        "entradas_operacionais": ent_op,
-        "saidas_operacionais": sai_op,
-        "entradas_sisbank_operacionais": ent_sb_op,
-        "saidas_sisbank_operacionais": sai_sb_op,
-        "transf_entrada": t_ent,
-        "transf_saida": t_sai,
-        "dif_transf": t_ent - t_sai,
-        "linhas_transf_entrada_registradas": linhas_transf_ent,
-        "linhas_transf_saida_registradas": linhas_transf_sai,
-        "saldo_operacional": ent_op - sai_op,
-    }
-
-
-def calcular_sugestao_entrada_dia(df_lancamentos: pd.DataFrame, data_iso: str) -> float:
-    """Retorna o total de entradas operacionais SisBank do dia como sugestão inicial."""
-    res = calcular_resumo_dia_sisbank(df_lancamentos, data_iso)
-    return round(float(res.get("entradas_sisbank_operacionais", 0.0) or 0.0), 2)
-
-
 def registrar_auditoria(
     sb: Client,
     lancamento_id: int | None,
@@ -754,98 +678,28 @@ def registrar_auditoria(
         st.warning(f"Operação concluída, mas não foi possível gravar o histórico: {exc}")
 
 
-def sincronizar_transferencias_sisbank_dia(
+def inserir_transferencia_manual_admin(
     sb: Client,
-    df_lancamentos: pd.DataFrame,
-    data_iso: str,
-    transf_entrada: float,
-    transf_saida: float,
-    usuario: str,
-    gravar_auditoria: bool = True,
-    acao_auditoria: str = "EDITAR",
-) -> tuple[bool, str]:
-    """Atualiza ou cria os lançamentos técnicos de transferência do dia sem duplicar."""
-    t_ent = round(float(transf_entrada or 0.0), 2)
-    t_sai = round(float(transf_saida or 0.0), 2)
-
-    existentes_ent: list[int] = []
-    existentes_sai: list[int] = []
-    if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-        dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
-        cat_s = df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
-        sub = df_lancamentos[(dt_s.dt.strftime("%Y-%m-%d") == data_iso) & (cat_s == CATEGORIA_TRANSF_SISBANK)]
-        for _, r in sub.iterrows():
-            lid = int(r["id"])
-            if str(r.get("tipo", "")).upper().strip() == "ENTRADA":
-                existentes_ent.append(lid)
-            elif str(r.get("tipo", "")).upper().strip() == "SAIDA":
-                existentes_sai.append(lid)
-
-    def _upsert_perna(tipo_perna: str, valor_perna: float, ids_existentes: list[int]) -> None:
-        if valor_perna <= 0:
-            for lid in ids_existentes:
-                sb.table("lancamentos").delete().eq("id", lid).execute()
-            return
-
-        payload = {
-            "data": data_iso,
-            "tipo": tipo_perna,
-            "origem": "SISBANK",
-            "forma_pagamento": "TRANSFERENCIA",
-            "categoria": CATEGORIA_TRANSF_SISBANK,
-            "aluna_nome_outros": "SISBANK",
-            "descricao": f"Transferência SisBank ({tipo_perna.lower()}) — resumo diário",
-            "valor": float(valor_perna),
-            "conferencia": "OK",
-        }
-        if ids_existentes:
-            alvo_id = ids_existentes[0]
-            sb.table("lancamentos").update(payload).eq("id", alvo_id).execute()
-            for extra_id in ids_existentes[1:]:
-                sb.table("lancamentos").delete().eq("id", extra_id).execute()
-        else:
-            sb.table("lancamentos").insert(payload).execute()
-
-    try:
-        _upsert_perna("ENTRADA", t_ent, existentes_ent)
-        _upsert_perna("SAIDA", t_sai, existentes_sai)
-        dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
-        if gravar_auditoria:
-            registrar_auditoria(
-                sb=sb,
-                lancamento_id=None,
-                titulo_snapshot=f"Transf. SisBank {dt_br}",
-                acao=acao_auditoria,
-                usuario=usuario,
-                resumo_alteracoes=f"Entrada={formatar_moeda(t_ent)} | Saída={formatar_moeda(t_sai)}",
-            )
-        return True, f"Transferências do dia {dt_br} sincronizadas (Entrada: {formatar_moeda(t_ent)} | Saída: {formatar_moeda(t_sai)})."
-    except Exception as exc:
-        return False, f"Falha ao sincronizar transferências do dia: {exc}"
-
-
-def upsert_transferencia_perna_admin(
-    sb: Client,
-    df_lancamentos: pd.DataFrame,
     data_iso: str,
     tipo_perna: str,
     valor_perna: float,
     descricao_perna: str,
     usuario: str,
     lancamento_id_alvo: int | None = None,
-) -> tuple[bool, str]:
-    """Cria ou atualiza uma única perna (ENTRADA ou SAIDA) de TRANSFERENCIA_SISBANK."""
+) -> tuple[bool, str, int | None]:
+    """Cria ou atualiza um lançamento manual de TRANSFERENCIA_SISBANK (sem cálculo automático)."""
     tipo_norm = str(tipo_perna or "").upper().strip()
     if tipo_norm not in ("ENTRADA", "SAIDA"):
-        return False, "Tipo de transferência inválido."
+        return False, "Tipo de transferência inválido.", None
 
     val_limpo = round(float(valor_perna or 0.0), 2)
     if val_limpo <= 0:
-        return False, "Informe um valor maior que R$ 0,00."
+        return False, "Informe um valor maior que R$ 0,00.", None
 
+    dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
     desc_final = (
         descricao_perna.strip()
-        or f"Transferência SisBank ({tipo_norm.lower()}) — confirmação admin"
+        or f"Transferência SisBank ({tipo_norm.lower()}) — {dt_br}"
     )
     payload = {
         "data": data_iso,
@@ -868,115 +722,61 @@ def upsert_transferencia_perna_admin(
                 .execute()
             )
             if not resp.data:
-                return False, f"Transferência #{lancamento_id_alvo} não atualizada (verifique RLS)."
+                return False, f"Transferência #{lancamento_id_alvo} não atualizada (verifique RLS).", None
             alvo_id = int(lancamento_id_alvo)
             acao_txt = "Atualizada"
         else:
-            existentes: list[int] = []
-            if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-                dt_s = parse_datas_seguro(
-                    df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index))
-                )
-                cat_s = (
-                    df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index))
-                    .fillna("")
-                    .astype(str)
-                    .str.upper()
-                    .str.strip()
-                )
-                tipo_s = (
-                    df_lancamentos.get("tipo", pd.Series("", index=df_lancamentos.index))
-                    .fillna("")
-                    .astype(str)
-                    .str.upper()
-                    .str.strip()
-                )
-                sub = df_lancamentos[
-                    (dt_s.dt.strftime("%Y-%m-%d") == data_iso)
-                    & (cat_s == CATEGORIA_TRANSF_SISBANK)
-                    & (tipo_s == tipo_norm)
-                ]
-                existentes = [int(v) for v in sub["id"].dropna().tolist()]
+            resp = sb.table("lancamentos").insert(payload).execute()
+            alvo_id = int(resp.data[0]["id"]) if resp.data else 0
+            acao_txt = "Lançada"
 
-            if existentes:
-                alvo_id = existentes[0]
-                resp = sb.table("lancamentos").update(payload).eq("id", alvo_id).execute()
-                if not resp.data:
-                    return False, f"Transferência #{alvo_id} não atualizada (verifique RLS)."
-                acao_txt = "Atualizada"
-            else:
-                resp = sb.table("lancamentos").insert(payload).execute()
-                alvo_id = int(resp.data[0]["id"]) if resp.data else 0
-                acao_txt = "Gerada"
-
-        dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
         registrar_auditoria(
             sb=sb,
             lancamento_id=alvo_id or None,
             titulo_snapshot=f"Transf. {tipo_norm} #{alvo_id} — {dt_br}",
-            acao="EDITAR",
+            acao="EDITAR" if lancamento_id_alvo is not None else "CRIAR",
             usuario=usuario,
             resumo_alteracoes=f"{acao_txt} {tipo_norm}: {formatar_moeda(val_limpo)} | {desc_final}",
         )
-        return True, f"Transferência {tipo_norm} ({dt_br}) {acao_txt.lower()}: {formatar_moeda(val_limpo)}."
+        return True, f"Transferência {tipo_norm} ({dt_br}) {acao_txt.lower()}: {formatar_moeda(val_limpo)}.", alvo_id
     except Exception as exc:
-        return False, f"Falha ao gravar transferência: {exc}"
+        return False, f"Falha ao gravar transferência: {exc}", None
 
 
-def listar_dias_sisbank_periodo(
-    df_lancamentos: pd.DataFrame,
-    mes_ano: str | None = None,
-) -> list[str]:
-    if df_lancamentos.empty:
-        return []
-    dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
-    orig_u = df_lancamentos.get("origem", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
-    cat_u = df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
-
-    mask = dt_s.notna() & (orig_u == "SISBANK") & (cat_u != CATEGORIA_TRANSF_SISBANK)
-    if mes_ano and mes_ano not in ("Todos", "Sem data"):
-        mask = mask & (dt_s.dt.strftime("%m/%Y") == mes_ano)
-
-    return sorted(dt_s.loc[mask].dt.strftime("%Y-%m-%d").unique().tolist())
-
-
-def sincronizar_transferencias_lote(
+def excluir_todas_transferencias_admin(
     sb: Client,
     df_lancamentos: pd.DataFrame,
-    dias_iso: list[str],
     usuario: str,
-) -> tuple[int, list[str]]:
-    aplicados = 0
-    erros: list[str] = []
-    df_base = df_lancamentos.copy()
+) -> tuple[bool, str]:
+    """Remove todos os lançamentos com categoria TRANSFERENCIA_SISBANK."""
+    if df_lancamentos.empty or "categoria" not in df_lancamentos.columns:
+        return True, "Não havia transferências para excluir."
 
-    for dia_iso in dias_iso:
-        t_ent, t_sai = calcular_transf_automatica_dia(df_base, dia_iso)
-        ok, msg = sincronizar_transferencias_sisbank_dia(
-            sb=sb,
-            df_lancamentos=df_base,
-            data_iso=dia_iso,
-            transf_entrada=t_ent,
-            transf_saida=t_sai,
-            usuario=usuario,
-            gravar_auditoria=False,
-        )
-        if ok:
-            aplicados += 1
+    cat_u = df_lancamentos["categoria"].fillna("").astype(str).str.upper().str.strip()
+    df_t = df_lancamentos[cat_u == CATEGORIA_TRANSF_SISBANK]
+    if df_t.empty:
+        return True, "Não havia transferências para excluir."
+
+    ids = [int(v) for v in df_t["id"].dropna().tolist()] if "id" in df_t.columns else []
+    try:
+        if ids:
+            for i in range(0, len(ids), 200):
+                lote = ids[i : i + 200]
+                sb.table("lancamentos").delete().in_("id", lote).execute()
         else:
-            erros.append(f"{dia_iso}: {msg}")
+            sb.table("lancamentos").delete().eq("categoria", CATEGORIA_TRANSF_SISBANK).execute()
 
-    if aplicados > 0:
         registrar_auditoria(
             sb=sb,
             lancamento_id=None,
-            titulo_snapshot=f"Lote SisBank ({aplicados} dia(s))",
-            acao="EDITAR",
+            titulo_snapshot=f"Limpeza total TRANSFERENCIA_SISBANK ({len(ids)} reg.)",
+            acao="EXCLUIR",
             usuario=usuario,
-            resumo_alteracoes=f"Sincronização retroativa em {aplicados} dia(s)",
+            resumo_alteracoes=f"Removidas {len(ids)} transferência(s) automáticas/anteriores.",
         )
-
-    return aplicados, erros
+        return True, f"{len(ids)} transferência(s) excluída(s) com sucesso."
+    except Exception as exc:
+        return False, f"Falha ao excluir transferências: {exc}"
 
 
 def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
@@ -1730,16 +1530,64 @@ def renderizar_pagina_transferencias_admin(
         st.error("Acesso restrito ao administrador.")
         return
 
-    st.subheader("Transferências SisBank (somente admin)")
+    st.subheader("Transferências SisBank (lançamento manual — somente admin)")
     st.caption(
-        "Gere uma transferência por vez (Entrada ou Saída) para o dia escolhido. "
-        "O campo já inicia com o valor das entradas do dia e pode ser editado diretamente antes da confirmação."
+        "Sem cálculo automático. Informe a data, o tipo e o valor; ao lançar uma ENTRADA, "
+        "o sistema pergunta se deseja lançar também uma SAÍDA de transferência com o mesmo valor."
     )
 
     if "transf_feedback" in st.session_state:
         st.success(st.session_state.pop("transf_feedback"))
 
-    col_d, col_t = st.columns([1.2, 1.2])
+    # Pendência pós-lançamento de ENTRADA: pergunta se quer lançar SAÍDA com o mesmo valor
+    pendente_saida = st.session_state.get("transf_pendente_saida")
+    if isinstance(pendente_saida, dict):
+        data_pend_iso = str(pendente_saida.get("data_iso", ""))
+        val_pend = float(pendente_saida.get("valor", 0.0) or 0.0)
+        try:
+            dt_pend_br = datetime.strptime(data_pend_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+        except Exception:
+            dt_pend_br = data_pend_iso
+
+        with st.container(border=True):
+            st.warning(
+                f"Você acabou de lançar uma **ENTRADA** de transferência de **{formatar_moeda(val_pend)}** "
+                f"em **{dt_pend_br}**."
+            )
+            st.markdown(
+                f"**Deseja lançar uma SAÍDA de transferência com o mesmo valor ({formatar_moeda(val_pend)})?**"
+            )
+            conf_esp = st.checkbox(
+                "Sim, confirmo lançar a SAÍDA de transferência espelho",
+                key="chk_transf_espelho_saida",
+            )
+            col_s1, col_s2 = st.columns(2)
+            with col_s1:
+                if st.button("Lançar SAÍDA espelho", type="primary", key="btn_lancar_saida_espelho"):
+                    if not conf_esp:
+                        st.warning("Marque a confirmação para lançar a SAÍDA espelho.")
+                    else:
+                        ok_s, msg_s, _ = inserir_transferencia_manual_admin(
+                            sb=sb,
+                            data_iso=data_pend_iso,
+                            tipo_perna="SAIDA",
+                            valor_perna=val_pend,
+                            descricao_perna=f"Transferência SisBank (saida) — {dt_pend_br}",
+                            usuario=usuario_atual,
+                        )
+                        if ok_s:
+                            st.session_state.pop("transf_pendente_saida", None)
+                            st.session_state["transf_feedback"] = msg_s
+                            st.cache_data.clear()
+                            st.rerun()
+                        else:
+                            st.error(msg_s)
+            with col_s2:
+                if st.button("Não, manter só a ENTRADA", key="btn_dispensar_saida_espelho"):
+                    st.session_state.pop("transf_pendente_saida", None)
+                    st.rerun()
+
+    col_d, col_t, col_v = st.columns([1.1, 1.1, 1.2])
     with col_d:
         try:
             data_transf = st.date_input(
@@ -1761,33 +1609,30 @@ def renderizar_pagina_transferencias_admin(
             horizontal=True,
             key="admin_transf_perna",
         )
+    with col_v:
+        valor_transf = st.number_input(
+            "Valor da transferência (R$)",
+            min_value=0.0,
+            step=10.0,
+            format="%.2f",
+            value=0.0,
+            key="admin_transf_valor_manual",
+        )
 
     data_iso = data_transf.strftime("%Y-%m-%d")
-    sugestao_entrada = calcular_sugestao_entrada_dia(df_lancamentos, data_iso)
-    chave_valor = f"admin_transf_valor_{data_iso}_{perna_transf}"
-    if chave_valor not in st.session_state:
-        st.session_state[chave_valor] = float(sugestao_entrada)
-
-    valor_transf = st.number_input(
-        "Valor da transferência (R$)",
-        min_value=0.0,
-        step=10.0,
-        format="%.2f",
-        key=chave_valor,
-    )
-
     confirmar_geracao = st.checkbox(
-        f"Está tudo OK? Posso gerar a transferência de {perna_transf} ({formatar_moeda(float(valor_transf))}) em {data_transf.strftime('%d/%m/%Y')}?",
-        key=f"admin_transf_confirmar_{data_iso}_{perna_transf}",
+        f"Confirmo lançar {perna_transf} de {formatar_moeda(float(valor_transf))} em {data_transf.strftime('%d/%m/%Y')}",
+        key="admin_transf_confirmar",
     )
 
-    if st.button("Confirmar e gerar transferência", type="primary", key="btn_admin_gerar_transf"):
+    if st.button("Lançar transferência", type="primary", key="btn_admin_gerar_transf"):
         if not confirmar_geracao:
-            st.warning("Marque a confirmação ('Está tudo OK? Posso gerar a transferência?') antes de continuar.")
+            st.warning("Marque a confirmação antes de lançar.")
+        elif float(valor_transf) <= 0:
+            st.warning("Informe um valor maior que R$ 0,00.")
         else:
-            ok, msg = upsert_transferencia_perna_admin(
+            ok, msg, _ = inserir_transferencia_manual_admin(
                 sb=sb,
-                df_lancamentos=df_lancamentos,
                 data_iso=data_iso,
                 tipo_perna=perna_transf,
                 valor_perna=float(valor_transf),
@@ -1796,6 +1641,11 @@ def renderizar_pagina_transferencias_admin(
             )
             if ok:
                 st.session_state["transf_feedback"] = msg
+                if perna_transf == "ENTRADA":
+                    st.session_state["transf_pendente_saida"] = {
+                        "data_iso": data_iso,
+                        "valor": round(float(valor_transf), 2),
+                    }
                 st.cache_data.clear()
                 st.rerun()
             else:
@@ -1804,12 +1654,36 @@ def renderizar_pagina_transferencias_admin(
     st.divider()
     st.markdown("### Transferências registadas (alteração/exclusão restrita ao admin)")
 
-    if df_lancamentos.empty or "categoria" not in df_lancamentos.columns:
-        st.info("Nenhuma transferência registada.")
-        return
+    cat_u = (
+        df_lancamentos["categoria"].fillna("").astype(str).str.upper().str.strip()
+        if (not df_lancamentos.empty and "categoria" in df_lancamentos.columns)
+        else pd.Series(dtype=str)
+    )
+    df_transf = df_lancamentos[cat_u == CATEGORIA_TRANSF_SISBANK].copy() if not df_lancamentos.empty else pd.DataFrame()
 
-    cat_u = df_lancamentos["categoria"].fillna("").astype(str).str.upper().str.strip()
-    df_transf = df_lancamentos[cat_u == CATEGORIA_TRANSF_SISBANK].copy()
+    with st.expander("🗑️ Retirar TODAS as transferências registadas", expanded=False):
+        qtd_t = len(df_transf)
+        if qtd_t == 0:
+            st.info("Não há transferências para remover.")
+        else:
+            st.warning(
+                f"Isso removerá **{qtd_t}** transferência(s) da base de dados para você lançar tudo manualmente."
+            )
+            c_limpa_1 = st.checkbox("Confirmo remover todas as transferências", key="chk_limpar_transf_1")
+            c_limpa_2 = st.checkbox("Entendo que esta exclusão é definitiva", key="chk_limpar_transf_2")
+            if st.button("Excluir todas as transferências", key="btn_limpar_todas_transf"):
+                if not (c_limpa_1 and c_limpa_2):
+                    st.warning("Marque as duas confirmações antes de excluir.")
+                else:
+                    ok_l, msg_l = excluir_todas_transferencias_admin(sb, df_lancamentos, usuario_atual)
+                    if ok_l:
+                        st.session_state.pop("transf_pendente_saida", None)
+                        st.session_state["transf_feedback"] = msg_l
+                        st.cache_data.clear()
+                        st.rerun()
+                    else:
+                        st.error(msg_l)
+
     if df_transf.empty:
         st.info("Nenhuma transferência SisBank registada até o momento.")
         return
@@ -1877,9 +1751,8 @@ def renderizar_pagina_transferencias_admin(
             if not conf_upd:
                 st.warning("Marque a confirmação antes de guardar.")
             else:
-                ok, msg = upsert_transferencia_perna_admin(
+                ok, msg, _ = inserir_transferencia_manual_admin(
                     sb=sb,
-                    df_lancamentos=df_lancamentos,
                     data_iso=nova_dt.strftime("%Y-%m-%d"),
                     tipo_perna=novo_tipo,
                     valor_perna=float(novo_val),
@@ -2575,70 +2448,6 @@ def main() -> None:
                         except TypeError:
                             data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
-                    if origem_lanc == "SISBANK":
-                        data_iso_ref = data_ref.strftime("%Y-%m-%d")
-                        res_sb = calcular_resumo_dia_sisbank(df_lancamentos, data_iso_ref)
-                        base_auto = max(
-                            0.0,
-                            round(
-                                res_sb["entradas_sisbank_operacionais"]
-                                - res_sb["saidas_sisbank_operacionais"],
-                                2,
-                            ),
-                        )
-                        with st.container(border=True):
-                            st.markdown(f"**Transferências SisBank do dia ({data_ref.strftime('%d/%m/%Y')})**")
-                            st.caption(
-                                "Ao guardar um lançamento SISBANK, o sistema calcula automaticamente a transferência "
-                                "abatendo saídas SisBank operacionais e sincroniza entrada e saída de transferência."
-                            )
-                            ts1, ts2, ts3 = st.columns(3)
-                            ts1.metric("Entradas SisBank (op.)", formatar_moeda(res_sb["entradas_sisbank_operacionais"]))
-                            ts2.metric("Saídas SisBank (op.)", formatar_moeda(res_sb["saidas_sisbank_operacionais"]))
-                            ts3.metric("Base transf. automática", formatar_moeda(base_auto))
-
-                            tc1, tc2, tc3 = st.columns([1.2, 1.2, 1.2])
-                            with tc1:
-                                transf_ent_input = st.number_input(
-                                    "Entrada transf. (R$)",
-                                    min_value=0.0,
-                                    step=10.0,
-                                    format="%.2f",
-                                    value=float(base_auto),
-                                    key=f"transf_ent_dia_{data_iso_ref}",
-                                )
-                            with tc2:
-                                transf_sai_input = st.number_input(
-                                    "Saída transf. (R$, livre)",
-                                    min_value=0.0,
-                                    step=10.0,
-                                    format="%.2f",
-                                    value=float(base_auto),
-                                    key=f"transf_sai_dia_{data_iso_ref}",
-                                )
-                            with tc3:
-                                st.write("")
-                                st.write("")
-                                if st.button(
-                                    "Sincronizar transf. do dia",
-                                    key=f"btn_sync_transf_{data_iso_ref}",
-                                    use_container_width=True,
-                                ):
-                                    ok_s, msg_s = sincronizar_transferencias_sisbank_dia(
-                                        sb=sb,
-                                        df_lancamentos=df_lancamentos,
-                                        data_iso=data_iso_ref,
-                                        transf_entrada=transf_ent_input,
-                                        transf_saida=transf_sai_input,
-                                        usuario=usuario_atual,
-                                    )
-                                    if ok_s:
-                                        st.session_state["lanc_feedback"] = msg_s
-                                        st.cache_data.clear()
-                                        st.rerun()
-                                    else:
-                                        st.error(msg_s)
-
                     if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                         nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
                         data_iso_lanc = data_ref.strftime("%Y-%m-%d")
@@ -2691,25 +2500,9 @@ def main() -> None:
                                 ),
                             )
 
-                            msg_extra_transf = ""
-                            if origem_lanc == "SISBANK":
-                                df_atualizado = carregar_tabela(sb, "lancamentos")
-                                t_ent_auto, t_sai_auto = calcular_transf_automatica_dia(
-                                    df_atualizado, data_iso_lanc
-                                )
-                                ok_t, msg_t = sincronizar_transferencias_sisbank_dia(
-                                    sb=sb,
-                                    df_lancamentos=df_atualizado,
-                                    data_iso=data_iso_lanc,
-                                    transf_entrada=t_ent_auto,
-                                    transf_saida=t_sai_auto,
-                                    usuario=usuario_atual,
-                                )
-                                msg_extra_transf = f" {msg_t}" if ok_t else f" (Aviso transf.: {msg_t})"
-
                             st.session_state["lanc_form_seq"] = seq + 1
                             st.session_state["lanc_feedback"] = (
-                                f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')}).{msg_extra_transf}"
+                                f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')})."
                             )
                             st.cache_data.clear()
                             st.rerun()
@@ -2840,17 +2633,6 @@ def main() -> None:
                                         index=idx_s,
                                         key=f"edit_lanc_status_{lanc_id_busca}",
                                     )
-                                    if novo_status == "OK":
-                                        st.markdown(":green[**Estado selecionado: OK**]")
-                                    elif novo_status == "ERRO":
-                                        st.markdown(":red[**Estado selecionado: ERRO**]")
-                                    elif novo_status in {"LANÇADO", "LANCADO"}:
-                                        st.markdown(
-                                            "<span style='background-color:#ffa07a;color:#4a150b;"
-                                            "padding:2px 8px;border-radius:4px;font-weight:700;'>"
-                                            "Estado selecionado: LANÇADO</span>",
-                                            unsafe_allow_html=True,
-                                        )
                                 with ca2:
                                     nova_desc_erro = st.text_input(
                                         "Descrição do erro",
@@ -3364,64 +3146,6 @@ def main() -> None:
                     "ou folha de cálculo (.csv, .xlsx ou .xls, incluindo `fluxo_caixa.xls`) para comparar."
                 )
 
-                with st.expander(
-                    "⚡ Gerar / sincronizar transferências SisBank retroativas (fechamento do mês)",
-                    expanded=True,
-                ):
-                    meses_retro = (
-                        obter_opcoes_mes_ano(df_lancamentos["data"])
-                        if not df_lancamentos.empty and "data" in df_lancamentos.columns
-                        else ["Todos"]
-                    )
-                    default_idx = meses_retro.index("10/2026") if "10/2026" in meses_retro else 0
-                    mes_retro = st.selectbox(
-                        "Mês/Ano para retroagir", meses_retro, index=default_idx, key="retro_mes_sb"
-                    )
-
-                    dias_alvo = listar_dias_sisbank_periodo(df_lancamentos, mes_retro)
-                    if not dias_alvo:
-                        st.info("Nenhum dia com lançamentos SISBANK encontrado para esse recorte.")
-                    else:
-                        linhas_previa = []
-                        for d_iso in dias_alvo:
-                            res_d = calcular_resumo_dia_sisbank(df_lancamentos, d_iso)
-                            t_ent, t_sai = calcular_transf_automatica_dia(df_lancamentos, d_iso)
-                            linhas_previa.append(
-                                {
-                                    "data": datetime.strptime(d_iso, "%Y-%m-%d").strftime("%d/%m/%Y"),
-                                    "ent_sb_op": res_d["entradas_sisbank_operacionais"],
-                                    "sai_sb_op": res_d["saidas_sisbank_operacionais"],
-                                    "transf_ent_gerar": t_ent,
-                                    "transf_sai_gerar": t_sai,
-                                    "transf_ent_atual": res_d["linhas_transf_entrada_registradas"],
-                                    "transf_sai_atual": res_d["linhas_transf_saida_registradas"],
-                                }
-                            )
-                        st.dataframe(
-                            formatar_df_br(pd.DataFrame(linhas_previa)),
-                            use_container_width=True,
-                            hide_index=True,
-                        )
-
-                        if st.button(
-                            f"Gerar/atualizar transferências de {len(dias_alvo)} dia(s) em {mes_retro}",
-                            type="primary",
-                            key="btn_gerar_retro_sb",
-                        ):
-                            ok_qtd, err_list = sincronizar_transferencias_lote(
-                                sb, df_lancamentos, dias_alvo, usuario_atual
-                            )
-                            st.cache_data.clear()
-                            if err_list:
-                                st.warning(
-                                    f"Sincronizados {ok_qtd} dia(s) com avisos: {' | '.join(err_list)}"
-                                )
-                            else:
-                                st.success(
-                                    f"Transferências retroativas sincronizadas em {ok_qtd} dia(s) de {mes_retro}."
-                                )
-                            st.rerun()
-
                 meses_conf = (
                     obter_opcoes_mes_ano(df_lancamentos["data"])
                     if not df_lancamentos.empty and "data" in df_lancamentos.columns
@@ -3883,87 +3607,6 @@ def main() -> None:
                                         use_container_width=True,
                                         hide_index=True,
                                     )
-
-                                    divergentes = comp_op[comp_op["status"] == "DIVERGENTE"]
-                                    if not divergentes.empty:
-                                        st.markdown(
-                                            "### Detalhes dos dias DIVERGENTE (clique para abrir)"
-                                        )
-                                        chave_div_fc = "conf_dia_div_fc_ativo"
-                                        dias_div_fc = divergentes["data"].tolist()
-                                        cols_btns_fc = st.columns(min(len(dias_div_fc), 5))
-                                        for idx_d, dia_str in enumerate(dias_div_fc):
-                                            with cols_btns_fc[idx_d % len(cols_btns_fc)]:
-                                                ativo = st.session_state.get(chave_div_fc) == dia_str
-                                                if st.button(
-                                                    f"🔴 {dia_str} — DIVERGENTE",
-                                                    key=f"btn_div_fc_{dia_str}",
-                                                    type="primary" if ativo else "secondary",
-                                                    use_container_width=True,
-                                                ):
-                                                    st.session_state[chave_div_fc] = (
-                                                        None if ativo else dia_str
-                                                    )
-                                                    st.rerun()
-
-                                        for _, row_div in divergentes.iterrows():
-                                            dia_str = row_div["data"]
-                                            dt_ref = row_div["data_dt"]
-                                            expandido = st.session_state.get(chave_div_fc) == dia_str
-                                            titulo_exp = (
-                                                f"{dia_str} — DIVERGENTE | "
-                                                f"dif_ent: {formatar_moeda(float(row_div['dif_ent']))} | "
-                                                f"dif_sai: {formatar_moeda(float(row_div['dif_sai']))} | "
-                                                f"dif_liq: {formatar_moeda(float(row_div['dif_liq']))}"
-                                            )
-                                            with st.expander(titulo_exp, expanded=expandido):
-                                                m_d1, m_d2, m_d3 = st.columns(3)
-                                                m_d1.metric(
-                                                    "Dif. Entradas (Sis - Fluxo)",
-                                                    formatar_moeda(float(row_div["dif_ent"])),
-                                                    delta=f"Fluxo {formatar_moeda(float(row_div['ent_fc']))} | Sis {formatar_moeda(float(row_div['ent_sis']))}",
-                                                )
-                                                m_d2.metric(
-                                                    "Dif. Saídas (Sis - Fluxo)",
-                                                    formatar_moeda(float(row_div["dif_sai"])),
-                                                    delta=f"Fluxo {formatar_moeda(float(row_div['sai_fc']))} | Sis {formatar_moeda(float(row_div['sai_sis']))}",
-                                                )
-                                                m_d3.metric(
-                                                    "Dif. Líquida",
-                                                    formatar_moeda(float(row_div["dif_liq"])),
-                                                )
-
-                                                df_sis_dia = (
-                                                    df_sis[df_sis["data_dt"] == dt_ref].copy()
-                                                    if not df_sis.empty and "data_dt" in df_sis.columns
-                                                    else pd.DataFrame()
-                                                )
-                                                st.markdown("**Lançamentos do Sistema neste dia**")
-                                                if df_sis_dia.empty:
-                                                    st.info("Sem lançamentos no sistema para este dia.")
-                                                else:
-                                                    cols_s_dia = [
-                                                        c
-                                                        for c in (
-                                                            "id",
-                                                            "tipo",
-                                                            "origem",
-                                                            "_aluna_norm",
-                                                            "categoria",
-                                                            "descricao",
-                                                            "valor",
-                                                        )
-                                                        if c in df_sis_dia.columns
-                                                    ]
-                                                    st.dataframe(
-                                                        formatar_df_br(
-                                                            df_sis_dia[cols_s_dia].rename(
-                                                                columns={"_aluna_norm": "aluna"}
-                                                            )
-                                                        ),
-                                                        use_container_width=True,
-                                                        hide_index=True,
-                                                    )
                             else:
                                 cols_ext = list(df_ext.columns)
                                 m1, m2, m3, m4 = st.columns(4)
