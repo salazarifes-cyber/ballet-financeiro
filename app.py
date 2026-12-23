@@ -128,7 +128,7 @@ def renderizar_cabecalho_marca(subtitulo: str | None = None) -> None:
         with col_logo:
             st.image(logo, use_container_width=True)
         with col_titulo:
-            st.markdown(f'<div class="ballet-kicker">ATELIER &amp; ESCOLA</div>', unsafe_allow_html=True)
+            st.markdown('<div class="ballet-kicker">ATELIER &amp; ESCOLA</div>', unsafe_allow_html=True)
             st.markdown(f'<h1 class="ballet-title">{html.escape(TITULO_APP)}</h1>', unsafe_allow_html=True)
             st.markdown(f'<p class="ballet-subtitle">{html.escape(sub)}</p>', unsafe_allow_html=True)
     else:
@@ -269,6 +269,7 @@ st.markdown(
         border-radius: 10px !important;
         font-weight: 600 !important;
         box-shadow: 0 4px 12px rgba(124, 39, 74, 0.18);
+        white-space: pre-line;
     }
     .stButton > button[kind="secondary"] {
         background: #ffffff !important;
@@ -276,6 +277,7 @@ st.markdown(
         color: var(--accent-dark) !important;
         border-radius: 10px !important;
         font-weight: 600 !important;
+        white-space: pre-line;
     }
     .stButton > button[kind="secondary"]:hover {
         background: var(--accent-soft) !important;
@@ -993,6 +995,14 @@ def _obter_meses_disponiveis_relatorio(df_lancamentos: pd.DataFrame) -> list[str
     return ["Todos"] + meses
 
 
+def _obter_anos_disponiveis_relatorio(df_lancamentos: pd.DataFrame) -> list[str]:
+    if df_lancamentos.empty or "data" not in df_lancamentos.columns:
+        return [str(date.today().year)]
+    dt = parse_datas_seguro(df_lancamentos["data"]).dropna()
+    anos = sorted({str(d.year) for d in dt}, reverse=True)
+    return anos or [str(date.today().year)]
+
+
 def _filtrar_df_por_mes_relatorio(df: pd.DataFrame, mes_selecionado: str) -> pd.DataFrame:
     if df.empty or mes_selecionado == "Todos":
         return df.copy()
@@ -1002,6 +1012,36 @@ def _filtrar_df_por_mes_relatorio(df: pd.DataFrame, mes_selecionado: str) -> pd.
         if col in df.columns:
             dt = parse_datas_seguro(df[col])
             return df[dt.dt.strftime("%m/%Y") == mes_selecionado].copy()
+    return df.copy()
+
+
+def _filtrar_df_por_recorte_relatorio(
+    df: pd.DataFrame,
+    modo: str,
+    mes_sel: str = "Todos",
+    ano_sel: str = "",
+    dt_ini: date | None = None,
+    dt_fim: date | None = None,
+) -> pd.DataFrame:
+    if df.empty:
+        return df.copy()
+    if modo == "Mês":
+        return _filtrar_df_por_mes_relatorio(df, mes_sel)
+
+    col_data = "mes_ano" if "mes_ano" in df.columns else ("data" if "data" in df.columns else ("Data" if "Data" in df.columns else None))
+    if col_data is None:
+        return df.copy()
+
+    if col_data == "mes_ano":
+        dt = pd.to_datetime("01/" + df[col_data].astype(str), format="%d/%m/%Y", errors="coerce")
+    else:
+        dt = parse_datas_seguro(df[col_data])
+
+    if modo == "Ano" and ano_sel:
+        return df[dt.dt.year.astype(str) == str(ano_sel)].copy()
+    if modo == "Período" and dt_ini is not None and dt_fim is not None:
+        d_series = dt.dt.date
+        return df[d_series.notna() & (d_series >= dt_ini) & (d_series <= dt_fim)].copy()
     return df.copy()
 
 
@@ -1106,139 +1146,191 @@ def renderizar_bloco_relatorios_exportacao(
     prefixo_key: str = "rel",
 ) -> None:
     st.markdown("### Relatórios e Exportação (Excel e PDF)")
-    meses_opcoes = _obter_meses_disponiveis_relatorio(df_lancamentos)
-    col_mes, col_info = st.columns([1.4, 2.6])
-    with col_mes:
-        mes_sel = st.selectbox("Selecione o mês", meses_opcoes, key=f"{prefixo_key}_seletor_mes")
-    with col_info:
-        st.caption(
-            f"Recorte base: {rotulo_periodo} • Mês selecionado: **{mes_sel}**. "
-            "As secções entradas_diarias, saidas e fluxo_caixa ficam sempre ativas."
-        )
+
+    ativo_key = f"{prefixo_key}_aba_ativa"
+    if ativo_key not in st.session_state:
+        st.session_state[ativo_key] = "entradas"
 
     res = construir_resumos_fluxo(df_lancamentos)
-    entradas_diarias = _filtrar_df_por_mes_relatorio(res["entradas_diarias"], mes_sel)
-    saidas_diarias = _filtrar_df_por_mes_relatorio(res["saidas_diarias"], mes_sel)
-    saidas_mensais = _filtrar_df_por_mes_relatorio(res["saidas_mensais"], mes_sel)
-    fluxo_caixa = _filtrar_df_por_mes_relatorio(construir_fluxo_caixa_completo(df_lancamentos), mes_sel)
-    ref_txt = f"Mês {mes_sel}" if mes_sel != "Todos" else rotulo_periodo
+    df_fluxo_base = construir_fluxo_caixa_completo(df_lancamentos)
+    tot_ent = float(res["entradas_diarias"]["total_entradas"].sum()) if not res["entradas_diarias"].empty else 0.0
+    tot_sai = float(res["saidas_diarias"]["total_saidas"].sum()) if not res["saidas_diarias"].empty else 0.0
+    tot_saldo = float(df_fluxo_base["Diferença (Saldo do Dia)"].sum()) if not df_fluxo_base.empty else 0.0
 
-    st.markdown("#### 1. entradas_diarias")
-    if entradas_diarias.empty:
-        st.info("Sem entradas diárias no mês selecionado.")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        if st.button(
+            f"Entradas\n{formatar_moeda(tot_ent)}",
+            type="primary" if st.session_state[ativo_key] == "entradas" else "secondary",
+            use_container_width=True,
+            key=f"{prefixo_key}_btn_entradas",
+        ):
+            st.session_state[ativo_key] = "entradas"
+            st.rerun()
+    with c2:
+        if st.button(
+            f"Saídas\n{formatar_moeda(tot_sai)}",
+            type="primary" if st.session_state[ativo_key] == "saidas" else "secondary",
+            use_container_width=True,
+            key=f"{prefixo_key}_btn_saidas",
+        ):
+            st.session_state[ativo_key] = "saidas"
+            st.rerun()
+    with c3:
+        if st.button(
+            f"Fluxo de Caixa\n{formatar_moeda(tot_saldo)}",
+            type="primary" if st.session_state[ativo_key] == "fluxo" else "secondary",
+            use_container_width=True,
+            key=f"{prefixo_key}_btn_fluxo",
+        ):
+            st.session_state[ativo_key] = "fluxo"
+            st.rerun()
+
+    aba_ativa = st.session_state[ativo_key]
+    meses_opcoes = _obter_meses_disponiveis_relatorio(df_lancamentos)
+    anos_opcoes = _obter_anos_disponiveis_relatorio(df_lancamentos)
+    hoje = date.today()
+
+    st.markdown('<div class="ballet-card">', unsafe_allow_html=True)
+    f_modo, f_val1, f_val2 = st.columns([1.1, 1.3, 1.3])
+    modo_filtro = f_modo.selectbox("Filtrar por", ["Mês", "Período", "Ano"], key=f"{prefixo_key}_{aba_ativa}_modo")
+
+    mes_sel = "Todos"
+    ano_sel = anos_opcoes[0]
+    dt_ini = hoje.replace(day=1)
+    dt_fim = hoje
+    ref_txt = rotulo_periodo
+    tag_arq = "periodo"
+
+    if modo_filtro == "Mês":
+        mes_sel = f_val1.selectbox("Mês", meses_opcoes, key=f"{prefixo_key}_{aba_ativa}_mes")
+        f_val2.caption(f"Recorte base: {rotulo_periodo}")
+        ref_txt = f"Mês {mes_sel}" if mes_sel != "Todos" else rotulo_periodo
+        tag_arq = mes_sel.replace("/", "-")
+    elif modo_filtro == "Período":
+        dt_ini = f_val1.date_input("Data inicial", value=hoje.replace(day=1), format="DD/MM/YYYY", key=f"{prefixo_key}_{aba_ativa}_ini")
+        dt_fim = f_val2.date_input("Data final", value=hoje, format="DD/MM/YYYY", key=f"{prefixo_key}_{aba_ativa}_fim")
+        if dt_ini > dt_fim:
+            st.warning("Data inicial maior que a data final.")
+        ref_txt = f"{dt_ini.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
+        tag_arq = f"{dt_ini.strftime('%Y%m%d')}_{dt_fim.strftime('%Y%m%d')}"
     else:
-        st.dataframe(formatar_df_br(entradas_diarias), use_container_width=True, hide_index=True)
-    c_ed1, c_ed2 = st.columns(2)
-    with c_ed1:
-        st.download_button(
+        ano_sel = f_val1.selectbox("Ano", anos_opcoes, key=f"{prefixo_key}_{aba_ativa}_ano")
+        f_val2.caption("Consolidado anual")
+        ref_txt = f"Ano {ano_sel}"
+        tag_arq = str(ano_sel)
+
+    if aba_ativa == "entradas":
+        entradas_diarias = _filtrar_df_por_recorte_relatorio(res["entradas_diarias"], modo_filtro, mes_sel, ano_sel, dt_ini, dt_fim)
+        st.markdown(f"#### Entradas — {ref_txt}")
+        if entradas_diarias.empty:
+            st.info("Sem entradas no recorte selecionado.")
+        else:
+            st.dataframe(formatar_df_br(entradas_diarias), use_container_width=True, hide_index=True)
+        b_xlsx, b_pdf = st.columns(2)
+        b_xlsx.download_button(
             "Baixar entradas_diarias (.xlsx)",
             data=gerar_excel_relatorios({"entradas_diarias": entradas_diarias}),
-            file_name=f"entradas_diarias_{mes_sel.replace('/', '-')}.xlsx",
+            file_name=f"entradas_diarias_{tag_arq}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key=f"{prefixo_key}_ed_xlsx",
             use_container_width=True,
         )
-    with c_ed2:
-        st.download_button(
+        b_pdf.download_button(
             "Baixar entradas_diarias (.pdf)",
             data=gerar_pdf_tabela("Entradas Diárias", f"Referência: {ref_txt}", entradas_diarias, paisagem=False),
-            file_name=f"entradas_diarias_{mes_sel.replace('/', '-')}.pdf",
+            file_name=f"entradas_diarias_{tag_arq}.pdf",
             mime="application/pdf",
             key=f"{prefixo_key}_ed_pdf",
             use_container_width=True,
         )
 
-    st.divider()
-
-    st.markdown("#### 2. saidas")
-    col_sd, col_sm = st.columns(2)
-    with col_sd:
-        st.caption("Saídas diárias")
-        if saidas_diarias.empty:
-            st.info("Sem saídas diárias no mês selecionado.")
-        else:
-            st.dataframe(formatar_df_br(saidas_diarias), use_container_width=True, hide_index=True)
-    with col_sm:
-        st.caption("Saídas mensais")
-        if saidas_mensais.empty:
-            st.info("Sem saídas mensais no mês selecionado.")
-        else:
-            st.dataframe(formatar_df_br(saidas_mensais), use_container_width=True, hide_index=True)
-    c_s1, c_s2 = st.columns(2)
-    with c_s1:
-        st.download_button(
+    elif aba_ativa == "saidas":
+        saidas_diarias = _filtrar_df_por_recorte_relatorio(res["saidas_diarias"], modo_filtro, mes_sel, ano_sel, dt_ini, dt_fim)
+        saidas_mensais = _filtrar_df_por_recorte_relatorio(res["saidas_mensais"], modo_filtro, mes_sel, ano_sel, dt_ini, dt_fim)
+        st.markdown(f"#### Saídas — {ref_txt}")
+        col_sd, col_sm = st.columns(2)
+        with col_sd:
+            st.caption("Saídas diárias")
+            if saidas_diarias.empty:
+                st.info("Sem saídas diárias no recorte selecionado.")
+            else:
+                st.dataframe(formatar_df_br(saidas_diarias), use_container_width=True, hide_index=True)
+        with col_sm:
+            st.caption("Saídas mensais")
+            if saidas_mensais.empty:
+                st.info("Sem saídas mensais no recorte selecionado.")
+            else:
+                st.dataframe(formatar_df_br(saidas_mensais), use_container_width=True, hide_index=True)
+        df_sai_pdf = saidas_diarias if not saidas_diarias.empty else saidas_mensais
+        b_xlsx, b_pdf = st.columns(2)
+        b_xlsx.download_button(
             "Baixar saidas (.xlsx)",
             data=gerar_excel_relatorios({"saidas_diarias": saidas_diarias, "saidas_mensais": saidas_mensais}),
-            file_name=f"saidas_{mes_sel.replace('/', '-')}.xlsx",
+            file_name=f"saidas_{tag_arq}.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             key=f"{prefixo_key}_sai_xlsx",
             use_container_width=True,
         )
-    with c_s2:
-        df_sai_pdf = saidas_diarias if not saidas_diarias.empty else saidas_mensais
-        st.download_button(
+        b_pdf.download_button(
             "Baixar saidas (.pdf)",
             data=gerar_pdf_tabela("Relatório de Saídas", f"Referência: {ref_txt}", df_sai_pdf, paisagem=False),
-            file_name=f"saidas_{mes_sel.replace('/', '-')}.pdf",
+            file_name=f"saidas_{tag_arq}.pdf",
             mime="application/pdf",
             key=f"{prefixo_key}_sai_pdf",
             use_container_width=True,
         )
 
-    st.divider()
+    else:
+        fluxo_caixa = _filtrar_df_por_recorte_relatorio(df_fluxo_base, modo_filtro, mes_sel, ano_sel, dt_ini, dt_fim)
+        st.markdown(f"#### Fluxo de Caixa — {ref_txt}")
+        if fluxo_caixa.empty:
+            st.info("Sem movimentações de fluxo de caixa no recorte selecionado.")
+        else:
+            soma_entradas = float(fluxo_caixa["Entradas"].sum())
+            soma_saidas = float(fluxo_caixa["Saídas"].sum())
+            soma_saldo = float(fluxo_caixa["Diferença (Saldo do Dia)"].sum())
+            linha_total = pd.DataFrame(
+                [
+                    {
+                        "Data": "TOTAL",
+                        "Entradas": soma_entradas,
+                        "Saídas": soma_saidas,
+                        "Diferença (Saldo do Dia)": soma_saldo,
+                        "Saldo Acumulado": float(fluxo_caixa["Saldo Acumulado"].iloc[-1]),
+                    }
+                ]
+            )
+            fluxo_com_total = pd.concat([fluxo_caixa, linha_total], ignore_index=True)
+            st.dataframe(formatar_df_br(fluxo_com_total), use_container_width=True, hide_index=True)
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Soma das Entradas", formatar_moeda(soma_entradas))
+            m2.metric("Soma das Saídas", formatar_moeda(soma_saidas))
+            m3.metric("Soma do Saldo", formatar_moeda(soma_saldo))
+            b_xlsx, b_pdf = st.columns(2)
+            b_xlsx.download_button(
+                "Baixar fluxo_caixa (.xlsx)",
+                data=gerar_excel_relatorios({"fluxo_caixa": fluxo_com_total}),
+                file_name=f"fluxo_caixa_{tag_arq}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                key=f"{prefixo_key}_fc_xlsx",
+                use_container_width=True,
+            )
+            b_pdf.download_button(
+                "Baixar fluxo_caixa (.pdf)",
+                data=gerar_pdf_tabela(
+                    "Fluxo de Caixa Completo",
+                    f"Referência: {ref_txt} | Soma Entradas: {formatar_moeda(soma_entradas)} | Soma Saídas: {formatar_moeda(soma_saidas)} | Soma Saldo: {formatar_moeda(soma_saldo)}",
+                    fluxo_com_total,
+                    paisagem=True,
+                ),
+                file_name=f"fluxo_caixa_{tag_arq}.pdf",
+                mime="application/pdf",
+                key=f"{prefixo_key}_fc_pdf",
+                use_container_width=True,
+            )
 
-    st.markdown("#### 3. fluxo_caixa")
-    if fluxo_caixa.empty:
-        st.info("Sem movimentações de fluxo de caixa no mês selecionado.")
-        return
-
-    soma_entradas = float(fluxo_caixa["Entradas"].sum())
-    soma_saidas = float(fluxo_caixa["Saídas"].sum())
-    soma_saldo = float(fluxo_caixa["Diferença (Saldo do Dia)"].sum())
-
-    linha_total = pd.DataFrame(
-        [
-            {
-                "Data": "TOTAL",
-                "Entradas": soma_entradas,
-                "Saídas": soma_saidas,
-                "Diferença (Saldo do Dia)": soma_saldo,
-                "Saldo Acumulado": float(fluxo_caixa["Saldo Acumulado"].iloc[-1]),
-            }
-        ]
-    )
-    fluxo_com_total = pd.concat([fluxo_caixa, linha_total], ignore_index=True)
-    st.dataframe(formatar_df_br(fluxo_com_total), use_container_width=True, hide_index=True)
-
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Soma das Entradas", formatar_moeda(soma_entradas))
-    m2.metric("Soma das Saídas", formatar_moeda(soma_saidas))
-    m3.metric("Soma do Saldo", formatar_moeda(soma_saldo))
-
-    c_f1, c_f2 = st.columns(2)
-    with c_f1:
-        st.download_button(
-            "Baixar fluxo_caixa (.xlsx)",
-            data=gerar_excel_relatorios({"fluxo_caixa": fluxo_com_total}),
-            file_name=f"fluxo_caixa_{mes_sel.replace('/', '-')}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            key=f"{prefixo_key}_fc_xlsx",
-            use_container_width=True,
-        )
-    with c_f2:
-        st.download_button(
-            "Baixar fluxo_caixa (.pdf)",
-            data=gerar_pdf_tabela(
-                "Fluxo de Caixa Completo",
-                f"Referência: {ref_txt} | Soma Entradas: {formatar_moeda(soma_entradas)} | Soma Saídas: {formatar_moeda(soma_saidas)} | Soma Saldo: {formatar_moeda(soma_saldo)}",
-                fluxo_com_total,
-                paisagem=True,
-            ),
-            file_name=f"fluxo_caixa_{mes_sel.replace('/', '-')}.pdf",
-            mime="application/pdf",
-            key=f"{prefixo_key}_fc_pdf",
-            use_container_width=True,
-        )
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 def seletor_periodo_conferencia(
@@ -2253,6 +2345,9 @@ def _aplicar_atalhos_query_params(menu_paginas: list[str]) -> str | None:
         cat_qp = st.query_params.get("categoria")
         if isinstance(cat_qp, list):
             cat_qp = cat_qp[0] if cat_qp else None
+        rel_aba_qp = st.query_params.get("rel_aba")
+        if isinstance(rel_aba_qp, list):
+            rel_aba_qp = rel_aba_qp[0] if rel_aba_qp else None
     except Exception:
         return None
 
@@ -2262,6 +2357,10 @@ def _aplicar_atalhos_query_params(menu_paginas: list[str]) -> str | None:
     elif cat_qp:
         st.session_state["lanc_modo_aba"] = "editar"
         st.session_state["edit_busca_prefill"] = str(cat_qp)
+
+    if rel_aba_qp in {"entradas", "saidas", "fluxo"}:
+        st.session_state["conf_rel_aba_ativa"] = str(rel_aba_qp)
+        st.session_state["resumo_rel_aba_ativa"] = str(rel_aba_qp)
 
     if pag_qp and pag_qp in menu_paginas:
         return str(pag_qp)
