@@ -1785,19 +1785,32 @@ def main() -> None:
                         if "id" in df_alunas.columns and pd.notna(row.get("id")):
                             mapa_aluna_id[nome] = int(row["id"])
 
-            opcoes_categorias: list[str] = []
-            mapa_cat_id: dict[str, int] = {}
-            mapa_cat_nome_puro: dict[str, str] = {}
+            mapa_cats_por_tipo: dict[str, list[str]] = {"ENTRADA": [], "SAIDA": []}
+            mapa_cat_id_por_tipo: dict[tuple[str, str], int] = {}
             if not df_categorias.empty and "nome" in df_categorias.columns:
                 for _, row in df_categorias.iterrows():
                     nome = str(row.get("nome", "")).strip()
-                    tipo = str(row.get("tipo", "")).strip()
-                    if nome:
-                        rotulo = f"{nome} ({tipo})" if tipo else nome
-                        opcoes_categorias.append(rotulo)
-                        mapa_cat_nome_puro[rotulo] = nome
+                    tipo_c = str(row.get("tipo", "")).strip().upper()
+                    if nome and tipo_c in ("ENTRADA", "SAIDA"):
+                        if nome not in mapa_cats_por_tipo[tipo_c]:
+                            mapa_cats_por_tipo[tipo_c].append(nome)
                         if "id" in df_categorias.columns and pd.notna(row.get("id")):
-                            mapa_cat_id[rotulo] = int(row["id"])
+                            mapa_cat_id_por_tipo[(tipo_c, nome)] = int(row["id"])
+
+            descricoes_por_tipo: dict[str, list[str]] = {"ENTRADA": [], "SAIDA": []}
+            if not df_lancamentos.empty and "descricao" in df_lancamentos.columns:
+                for _, row in df_lancamentos.iterrows():
+                    tipo_l = str(row.get("tipo", "")).strip().upper()
+                    desc_l = str(row.get("descricao", "") or "").strip()
+                    if (
+                        tipo_l in ("ENTRADA", "SAIDA")
+                        and desc_l
+                        and desc_l.lower() not in VALORES_INVALIDOS_ALUNA
+                        and desc_l not in descricoes_por_tipo[tipo_l]
+                    ):
+                        descricoes_por_tipo[tipo_l].append(desc_l)
+                descricoes_por_tipo["ENTRADA"].sort()
+                descricoes_por_tipo["SAIDA"].sort()
 
             formas_pgto = [
                 "PIX",
@@ -1836,6 +1849,9 @@ def main() -> None:
             if painel_ativo == "novo":
                 with st.container(border=True):
                     st.markdown("#### Novo lançamento")
+
+                    tipo_lanc = renderizar_seletor_tipo_lado_a_lado(seq)
+
                     aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
                         label="Nome / Aluna",
                         opcoes=nomes_alunas,
@@ -1844,33 +1860,43 @@ def main() -> None:
                         placeholder_outros="Digite o nome (Outros)",
                     )
 
+                    opcoes_cats_tipo = mapa_cats_por_tipo.get(tipo_lanc, [])
                     categoria_escolhida, cat_eh_outros = select_com_busca_e_outros(
-                        label="Categoria",
-                        opcoes=opcoes_categorias,
-                        key_select=f"lanc_cat_select_{seq}",
-                        key_outros=f"lanc_cat_outros_{seq}",
+                        label=f"Categoria ({tipo_lanc})",
+                        opcoes=opcoes_cats_tipo,
+                        key_select=f"lanc_cat_select_{seq}_{tipo_lanc}",
+                        key_outros=f"lanc_cat_outros_{seq}_{tipo_lanc}",
                         placeholder_outros="Digite a categoria (Outros)",
                     )
 
-                    col_t, col_o, col_p = st.columns(3)
-                    with col_t:
-                        tipo_lanc = renderizar_seletor_tipo_lado_a_lado(seq)
+                    sug_desc = select_pesquisavel_opcional(
+                        label=f"Sugestões de descrição ({tipo_lanc})",
+                        opcoes=descricoes_por_tipo.get(tipo_lanc, []),
+                        key_select=f"lanc_desc_sug_{seq}_{tipo_lanc}",
+                        placeholder="Escolha uma descrição existente ou escreva abaixo...",
+                    )
+                    chave_desc_txt = f"lanc_desc_{seq}"
+                    if sug_desc and st.session_state.get(f"lanc_desc_sug_last_{seq}") != sug_desc:
+                        st.session_state[chave_desc_txt] = sug_desc
+                        st.session_state[f"lanc_desc_sug_last_{seq}"] = sug_desc
+                    descricao = st.text_input("Descrição", key=chave_desc_txt)
+
+                    col_o, col_p, col_v, col_d = st.columns([1.0, 1.2, 1.0, 1.1])
                     with col_o:
                         origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
                     with col_p:
                         forma_pgto = st.selectbox(
                             "Forma de pagamento", formas_pgto, key=f"lanc_forma_{seq}"
                         )
-
-                    descricao = st.text_input("Descrição", key=f"lanc_desc_{seq}")
-                    valor = st.number_input(
-                        "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
-                    )
-
-                    try:
-                        data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
-                    except TypeError:
-                        data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
+                    with col_v:
+                        valor = st.number_input(
+                            "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
+                        )
+                    with col_d:
+                        try:
+                            data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
+                        except TypeError:
+                            data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
                     if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                         nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
@@ -1891,11 +1917,10 @@ def main() -> None:
                             payload["aluna_nome_outros"] = nome_aluna_final
 
                         if categoria_escolhida:
-                            if not cat_eh_outros and categoria_escolhida in mapa_cat_id:
-                                payload["categoria_id"] = mapa_cat_id[categoria_escolhida]
-                                payload["categoria"] = mapa_cat_nome_puro.get(
-                                    categoria_escolhida, categoria_escolhida
-                                )
+                            cat_id_match = mapa_cat_id_por_tipo.get((tipo_lanc, categoria_escolhida))
+                            if not cat_eh_outros and cat_id_match is not None:
+                                payload["categoria_id"] = cat_id_match
+                                payload["categoria"] = categoria_escolhida
                             else:
                                 payload["categoria_nome_outros"] = categoria_escolhida
                                 payload["categoria"] = categoria_escolhida
