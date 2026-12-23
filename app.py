@@ -496,7 +496,7 @@ def _callback_formatar_moeda_input(key_input: str) -> None:
     st.session_state[key_input] = formatar_moeda(val)
 
 
-def input_moeda_br(label: str, key: str, valor_inicial: float = 0.0) -> float:
+def input_moeda_br(label: str, key: str, valor_inicial: float = 0.0, mostrar_preview: bool = True) -> float:
     if key not in st.session_state:
         st.session_state[key] = formatar_moeda(valor_inicial)
     st.text_input(
@@ -506,7 +506,10 @@ def input_moeda_br(label: str, key: str, valor_inicial: float = 0.0) -> float:
         on_change=_callback_formatar_moeda_input,
         args=(key,),
     )
-    return parse_moeda_digitada_br(st.session_state.get(key, ""))
+    valor_num = parse_moeda_digitada_br(st.session_state.get(key, ""))
+    if mostrar_preview:
+        st.caption(f"Valor interpretado: **{formatar_moeda(valor_num)}**")
+    return valor_num
 
 
 def parse_valor_br(serie: pd.Series) -> pd.Series:
@@ -623,29 +626,35 @@ def _executar_acao_confirmada(sb: Client, acao_cfg: dict, usuario_atual: str) ->
     reg_id = int(acao_cfg["id"])
     operacao = acao_cfg["operacao"]
     rotulo = acao_cfg["rotulo"]
-    if operacao == "ATUALIZAR":
-        payload = acao_cfg["payload"]
-        sb.table(tabela).update(payload).eq("id", reg_id).execute()
-        prefixo = {"lancamentos": "EDITAR", "alunas": "EDITAR_ALUNA", "categorias": "EDITAR_CATEGORIA"}.get(tabela, "EDITAR")
-        registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, acao_cfg.get("resumo", "Atualizado"))
-        st.session_state["flash_sucesso"] = f"{rotulo} atualizado com sucesso."
-    else:
-        sb.table(tabela).delete().eq("id", reg_id).execute()
-        prefixo = {"lancamentos": "EXCLUIR", "alunas": "EXCLUIR_ALUNA", "categorias": "EXCLUIR_CATEGORIA"}.get(tabela, "EXCLUIR")
-        registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, "Excluído pelo admin")
-        st.session_state["flash_sucesso"] = f"{rotulo} excluído com sucesso."
-    st.session_state.pop("confirm_acao_pendente", None)
-    st.rerun()
+    try:
+        if operacao == "ATUALIZAR":
+            payload = acao_cfg["payload"]
+            sb.table(tabela).update(payload).eq("id", reg_id).execute()
+            prefixo = {"lancamentos": "EDITAR", "alunas": "EDITAR_ALUNA", "categorias": "EDITAR_CATEGORIA"}.get(tabela, "EDITAR")
+            registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, acao_cfg.get("resumo", "Atualizado"))
+            st.session_state["flash_sucesso"] = f"{rotulo} atualizado com sucesso."
+        else:
+            sb.table(tabela).delete().eq("id", reg_id).execute()
+            prefixo = {"lancamentos": "EXCLUIR", "alunas": "EXCLUIR_ALUNA", "categorias": "EXCLUIR_CATEGORIA"}.get(tabela, "EXCLUIR")
+            registrar_auditoria(sb, reg_id, rotulo, prefixo, usuario_atual, "Excluído pelo admin")
+            st.session_state["flash_sucesso"] = f"{rotulo} excluído com sucesso."
+        st.session_state.pop("confirm_acao_pendente", None)
+        st.rerun()
+    except Exception as exc:
+        st.error(f"Falha ao {operacao.lower()} {rotulo} no Supabase: {exc}")
 
 
 def _renderizar_corpo_confirmacao(sb: Client, acao_cfg: dict, usuario_atual: str, in_dialog: bool) -> None:
     operacao = acao_cfg["operacao"]
     rotulo = acao_cfg["rotulo"]
     detalhes = acao_cfg.get("detalhes", [])
+    aviso_vinculo = acao_cfg.get("aviso_vinculo")
     if operacao == "EXCLUIR":
         st.warning(f"Tem certeza que deseja **excluir** {rotulo}? Esta ação não pode ser desfeita.")
     else:
         st.info(f"Confirma que deseja **atualizar** {rotulo} com os dados abaixo?")
+    if aviso_vinculo:
+        st.error(aviso_vinculo)
     for linha in detalhes:
         st.write(f"• {linha}")
     c1, c2 = st.columns(2)
@@ -878,7 +887,8 @@ def _escape_pdf_text(txt: str) -> str:
 
 
 def _pdf_fallback_simples(titulo: str, subtitulo: str, df: pd.DataFrame) -> bytes:
-    linhas = [titulo, subtitulo, "-" * 80]
+    gerado_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+    linhas = [titulo, f"{subtitulo} | Emitido em {gerado_em}", "-" * 80]
     if df.empty:
         linhas.append("Sem registos para o periodo selecionado.")
     else:
@@ -920,7 +930,12 @@ def gerar_pdf_tabela(titulo: str, subtitulo: str, df: pd.DataFrame, paisagem: bo
     pagesize = landscape(A4) if paisagem else A4
     doc = SimpleDocTemplate(buf, pagesize=pagesize, leftMargin=24, rightMargin=24, topMargin=24, bottomMargin=24)
     styles = getSampleStyleSheet()
-    story = [Paragraph(titulo, styles["Title"]), Paragraph(subtitulo, styles["Normal"]), Spacer(1, 12)]
+    gerado_em = datetime.now().strftime("%d/%m/%Y %H:%M")
+    story = [
+        Paragraph(titulo, styles["Title"]),
+        Paragraph(f"{subtitulo} • Emitido em {gerado_em}", styles["Normal"]),
+        Spacer(1, 12),
+    ]
     if df.empty:
         story.append(Paragraph("Sem registos para o período selecionado.", styles["Normal"]))
     else:
@@ -941,6 +956,8 @@ def gerar_pdf_tabela(titulo: str, subtitulo: str, df: pd.DataFrame, paisagem: bo
             )
         )
         story.append(tabela)
+        story.append(Spacer(1, 8))
+        story.append(Paragraph(f"Total de linhas: {len(df_txt)}", styles["Normal"]))
     doc.build(story)
     buf.seek(0)
     return buf.getvalue()
@@ -1452,6 +1469,7 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     df_base["_tipo"] = limpar_serie_texto_vazio(df_base.get("tipo", pd.Series("", index=df_base.index))).str.upper()
     df_base["_cat"] = limpar_serie_texto_vazio(df_base.get("categoria", pd.Series("", index=df_base.index))).str.upper()
     df_base["_origem"] = limpar_serie_texto_vazio(df_base.get("origem", pd.Series("", index=df_base.index)))
+    df_base["_conf"] = limpar_serie_texto_vazio(df_base.get("conferencia", pd.Series("", index=df_base.index))).str.upper()
 
     meses_disp = sorted(
         {d.strftime("%m/%Y") for d in df_base["_dt"].dropna()},
@@ -1460,9 +1478,11 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     )
     origens_disp = ["Todos"] + sorted({o for o in df_base["_origem"] if o})
 
+    mes_atual = date.today().strftime("%m/%Y")
+    mes_default = mes_atual if mes_atual in meses_disp else (meses_disp[0] if meses_disp else "Todos")
+
     f1, f2, f3, f4 = st.columns(4)
     modo_resumo = f1.selectbox("Modo do resumo", ["Mês/Ano", "Todo o período"], key="res_modo")
-    mes_default = "12/2026" if "12/2026" in meses_disp else (meses_disp[0] if meses_disp else "Todos")
     mes_sel = f2.selectbox(
         "Mês/Ano",
         meses_disp or ["Todos"],
@@ -1487,12 +1507,21 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     saidas = float(df_sai["_val"].sum())
     saldo = entradas - saidas
 
+    qtd_lancado = int(df_filt["_conf"].isin({"LANÇADO", "LANCADO"}).sum())
+    qtd_ok = int((df_filt["_conf"] == "OK").sum())
+    qtd_erro = int((df_filt["_conf"] == "ERRO").sum())
+
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("Alunas", len(df_alunas))
     k2.metric("Categorias", len(df_categorias))
     k3.metric("Entradas", formatar_moeda(entradas), delta=f"{len(df_ent)} lanç.", delta_color="normal")
     k4.metric("Saídas", formatar_moeda(saidas), delta=f"{len(df_sai)} lanç.", delta_color="off")
     k5.metric("Saldo", formatar_moeda(saldo))
+
+    c_st1, c_st2, c_st3 = st.columns(3)
+    c_st1.caption(f"Conferência — Pendentes (LANÇADO): **{qtd_lancado}**")
+    c_st2.caption(f"Conferência — OK: **{qtd_ok}**")
+    c_st3.caption(f"Conferência — ERRO: **{qtd_erro}**")
 
     g1, g2, g3 = st.columns(3)
 
@@ -1686,12 +1715,13 @@ def renderizar_pagina_lancamentos(
                 st.warning("Informe um valor maior que R$ 0,00.")
                 return
             desc_limpa = texto_limpo_ou_vazio(desc_l)
+            aluna_limpa = texto_limpo_ou_vazio(aluna_sel) or None
             payload = {
                 "data": dt_l.strftime("%Y-%m-%d"),
                 "tipo": tipo_l,
                 "origem": origem_l,
                 "forma_pagamento": forma_l,
-                "aluna": texto_limpo_ou_vazio(aluna_sel) or None,
+                "aluna": aluna_limpa,
                 "categoria": texto_limpo_ou_vazio(cat_sel) or None,
                 "descricao": desc_limpa or None,
                 "valor": float(valor_l),
@@ -1731,24 +1761,49 @@ def renderizar_pagina_lancamentos(
             key=lambda x: tuple(reversed(x.split("/"))),
             reverse=True,
         )
+        cats_disp = ["Todas"] + sorted(
+            {c for c in limpar_serie_texto_vazio(df_base.get("categoria", pd.Series("", index=df_base.index))).tolist() if c}
+        )
 
-        f1, f2, f3 = st.columns([1.2, 1.2, 1.4])
-        modo_filtro = f1.selectbox("Filtrar por", ["Todos", "Mês", "Data"], key="edit_filtro_modo")
+        f1, f2, f3, f4 = st.columns([1.0, 1.1, 1.0, 1.2])
+        modo_filtro = f1.selectbox("Período", ["Todos", "Mês", "Data"], key="edit_filtro_modo")
         df_view = df_base.copy()
         if modo_filtro == "Mês":
             mes_f = f2.selectbox("Mês", meses_disp or [""], key="edit_filtro_mes")
             if mes_f:
-                df_view = df_base[df_base["_dt"].dt.strftime("%m/%Y") == mes_f].copy()
+                df_view = df_view[df_view["_dt"].dt.strftime("%m/%Y") == mes_f].copy()
         elif modo_filtro == "Data":
             data_f = f2.selectbox("Data", datas_disp or [""], key="edit_filtro_data")
             if data_f:
-                df_view = df_base[df_base["_dt"].dt.strftime("%d/%m/%Y") == data_f].copy()
+                df_view = df_view[df_view["_dt"].dt.strftime("%d/%m/%Y") == data_f].copy()
         else:
-            f2.empty()
+            f2.caption("Todos os períodos")
+
+        tipo_f = f3.selectbox("Tipo", ["Todos", "ENTRADA", "SAIDA"], key="edit_filtro_tipo")
+        cat_f = f4.selectbox("Categoria", cats_disp, key="edit_filtro_cat")
+
+        fb1, fb2 = st.columns([3.0, 1.0])
+        busca_txt = fb1.text_input("Buscar por descrição, aluna ou forma", value="", key="edit_busca_txt")
+        if fb2.button("Limpar filtros", use_container_width=True, key="btn_limpar_filtros_lanc"):
+            for k in ("edit_filtro_modo", "edit_filtro_tipo", "edit_filtro_cat", "edit_busca_txt"):
+                st.session_state.pop(k, None)
+            st.rerun()
+
+        if tipo_f != "Todos" and "tipo" in df_view.columns:
+            df_view = df_view[limpar_serie_texto_vazio(df_view["tipo"]).str.upper() == tipo_f].copy()
+        if cat_f != "Todas" and "categoria" in df_view.columns:
+            df_view = df_view[limpar_serie_texto_vazio(df_view["categoria"]) == cat_f].copy()
+        if texto_limpo_ou_vazio(busca_txt):
+            termo = busca_txt.strip().lower()
+            cols_busca = [c for c in ("descricao", "aluna", "aluna_nome_outros", "forma_pagamento", "categoria") if c in df_view.columns]
+            if cols_busca:
+                mask = pd.Series(False, index=df_view.index)
+                for c in cols_busca:
+                    mask = mask | limpar_serie_texto_vazio(df_view[c]).str.lower().str.contains(termo, na=False)
+                df_view = df_view[mask].copy()
 
         ids = df_view["id"].dropna().astype(int).tolist()
-        with f3:
-            id_sel = st.selectbox("ID do lançamento", ids if ids else [], key="sel_id_lanc_edit")
+        id_sel = st.selectbox("ID do lançamento", ids if ids else [], key="sel_id_lanc_edit")
 
         renderizar_tabela_lancamentos(df_view.drop(columns=["_dt"], errors="ignore"))
 
@@ -1760,9 +1815,33 @@ def renderizar_pagina_lancamentos(
         desc_atual = texto_limpo_ou_vazio(row_sel.get("descricao"))
         erro_atual = texto_limpo_ou_vazio(row_sel.get("descricao_erro"))
         valor_atual = float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0)
+        tipo_atual = texto_limpo_ou_vazio(row_sel.get("tipo")).upper()
+        tipo_atual = tipo_atual if tipo_atual in ("ENTRADA", "SAIDA") else "ENTRADA"
+        dt_atual = parse_datas_seguro(pd.Series([row_sel.get("data")])).iloc[0]
+        dt_val = dt_atual.date() if pd.notna(dt_atual) else date.today()
+        forma_atual = texto_limpo_ou_vazio(row_sel.get("forma_pagamento")).upper() or "PIX"
+        aluna_atual = texto_limpo_ou_vazio(row_sel.get("aluna")) or texto_limpo_ou_vazio(row_sel.get("aluna_nome_outros"))
+        cat_atual = texto_limpo_ou_vazio(row_sel.get("categoria"))
+
+        e1, e2, e3 = st.columns(3)
+        dt_e = e1.date_input("Data", value=dt_val, format="DD/MM/YYYY", key=f"edit_lanc_dt_{id_sel}")
+        tipo_e = e2.selectbox("Tipo", ["ENTRADA", "SAIDA"], index=0 if tipo_atual == "ENTRADA" else 1, key=f"edit_lanc_tipo_{id_sel}")
+        forma_opts = FORMAS_PAGAMENTO if forma_atual in FORMAS_PAGAMENTO else FORMAS_PAGAMENTO + [forma_atual]
+        forma_e = e3.selectbox("Forma de pagamento", forma_opts, index=forma_opts.index(forma_atual), key=f"edit_lanc_forma_{id_sel}")
+
+        e4, e5 = st.columns(2)
+        aluna_opts = [""] + lista_alunas + (["Outro"] if "Outro" not in lista_alunas else [])
+        if aluna_atual and aluna_atual not in aluna_opts:
+            aluna_opts.append(aluna_atual)
+        aluna_e = e4.selectbox("Nome / Aluna", aluna_opts, index=aluna_opts.index(aluna_atual) if aluna_atual in aluna_opts else 0, key=f"edit_lanc_aluna_{id_sel}")
+
+        cats_tipo_e = _filtrar_categorias_por_tipo(df_categorias, tipo_e)
+        cat_opts = [""] + cats_tipo_e + ([cat_atual] if cat_atual and cat_atual not in cats_tipo_e else [])
+        cat_e = e5.selectbox("Categoria", cat_opts, index=cat_opts.index(cat_atual) if cat_atual in cat_opts else 0, key=f"edit_lanc_cat_{id_sel}")
 
         c1, c2, c3 = st.columns(3)
-        valor_e = input_moeda_br("Valor (R$)", key=f"edit_lanc_valor_v2_{id_sel}", valor_inicial=valor_atual)
+        with c1:
+            valor_e = input_moeda_br("Valor (R$)", key=f"edit_lanc_valor_v2_{id_sel}", valor_inicial=valor_atual)
         conf_atual = texto_limpo_ou_vazio(row_sel.get("conferencia")).upper() or "LANÇADO"
         conf_e = c2.selectbox(
             "Conferência",
@@ -1782,7 +1861,16 @@ def renderizar_pagina_lancamentos(
 
         if guardar_ed:
             desc_save = texto_limpo_ou_vazio(desc_e)
-            upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_save or None}
+            upd = {
+                "data": dt_e.strftime("%Y-%m-%d"),
+                "tipo": tipo_e,
+                "forma_pagamento": forma_e,
+                "aluna": texto_limpo_ou_vazio(aluna_e) or None,
+                "categoria": texto_limpo_ou_vazio(cat_e) or None,
+                "valor": float(valor_e),
+                "conferencia": conf_e,
+                "descricao": desc_save or None,
+            }
             if eh_admin:
                 upd["descricao_erro"] = texto_limpo_ou_vazio(erro_e) or None
             st.session_state["confirm_acao_pendente"] = {
@@ -1791,9 +1879,11 @@ def renderizar_pagina_lancamentos(
                 "operacao": "ATUALIZAR",
                 "rotulo": f"Lançamento #{id_sel}",
                 "payload": upd,
-                "resumo": f"conf={conf_e}, valor={valor_e}",
+                "resumo": f"data={dt_e}, tipo={tipo_e}, conf={conf_e}, valor={valor_e}",
                 "detalhes": [
-                    f"Valor: {formatar_moeda(valor_e)}",
+                    f"Data: {dt_e.strftime('%d/%m/%Y')} | Tipo: {tipo_e}",
+                    f"Valor: {formatar_moeda(valor_e)} | Forma: {forma_e}",
+                    f"Categoria: {texto_limpo_ou_vazio(cat_e) or '(vazio)'} | Aluna: {texto_limpo_ou_vazio(aluna_e) or '(vazio)'}",
                     f"Conferência: {conf_e}",
                     f"Descrição: {desc_save or '(vazio)'}",
                 ],
@@ -1821,7 +1911,13 @@ def renderizar_pagina_lancamentos(
             st.dataframe(formatar_df_br(df_aud.tail(200)), use_container_width=True, hide_index=True)
 
 
-def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
+def renderizar_pagina_alunas(
+    sb: Client,
+    df_alunas: pd.DataFrame,
+    df_lancamentos: pd.DataFrame,
+    usuario_atual: str,
+    eh_admin: bool,
+) -> None:
     st.subheader("Alunas")
 
     modo_key = "alunas_modo_aba"
@@ -1920,17 +2016,29 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
             }
             st.rerun()
         if excluir_ed:
+            qtd_vinculos = 0
+            if not df_lancamentos.empty and nome_atual:
+                for col_a in ("aluna", "aluna_nome_outros"):
+                    if col_a in df_lancamentos.columns:
+                        qtd_vinculos += int((limpar_serie_texto_vazio(df_lancamentos[col_a]).str.lower() == nome_atual.lower()).sum())
             st.session_state["confirm_acao_pendente"] = {
                 "tabela": "alunas",
                 "id": int(id_sel),
                 "operacao": "EXCLUIR",
                 "rotulo": f"Aluna #{id_sel} — {nome_atual}",
+                "aviso_vinculo": f"Atenção: existem {qtd_vinculos} lançamento(s) referenciando '{nome_atual}'." if qtd_vinculos else None,
                 "detalhes": [f"Nome atual: {nome_atual}"],
             }
             st.rerun()
 
 
-def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
+def renderizar_pagina_categorias(
+    sb: Client,
+    df_categorias: pd.DataFrame,
+    df_lancamentos: pd.DataFrame,
+    usuario_atual: str,
+    eh_admin: bool,
+) -> None:
     st.subheader("Categorias")
 
     modo_key = "cats_modo_aba"
@@ -2026,11 +2134,15 @@ def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuari
             }
             st.rerun()
         if excluir_ed:
+            qtd_vinculos = 0
+            if not df_lancamentos.empty and "categoria" in df_lancamentos.columns and nome_atual:
+                qtd_vinculos = int((limpar_serie_texto_vazio(df_lancamentos["categoria"]).str.lower() == nome_atual.lower()).sum())
             st.session_state["confirm_acao_pendente"] = {
                 "tabela": "categorias",
                 "id": int(id_sel),
                 "operacao": "EXCLUIR",
                 "rotulo": f"Categoria #{id_sel} — {nome_atual}",
+                "aviso_vinculo": f"Atenção: existem {qtd_vinculos} lançamento(s) usando '{nome_atual}'." if qtd_vinculos else None,
                 "detalhes": [f"Nome atual: {nome_atual}", f"Tipo: {tipo_atual}"],
             }
             st.rerun()
@@ -2131,9 +2243,9 @@ def main() -> None:
         elif pagina == "Lançamentos":
             renderizar_pagina_lancamentos(sb, df_lancamentos, df_alunas, df_categorias, usuario_atual, eh_admin)
         elif pagina == "Inserir aluna":
-            renderizar_pagina_alunas(sb, df_alunas, usuario_atual, eh_admin)
+            renderizar_pagina_alunas(sb, df_alunas, df_lancamentos, usuario_atual, eh_admin)
         elif pagina == "Inserir categoria":
-            renderizar_pagina_categorias(sb, df_categorias, usuario_atual, eh_admin)
+            renderizar_pagina_categorias(sb, df_categorias, df_lancamentos, usuario_atual, eh_admin)
         elif pagina == "Conferência":
             st.subheader("Conferência, Conciliação SisBank e Exportação")
             modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(
