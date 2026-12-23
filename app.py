@@ -481,14 +481,14 @@ def parse_moeda_digitada_br(texto: object) -> float:
         limpo = limpo.replace(".", "").replace(",", ".")
     elif "." in limpo:
         partes = limpo.split(".")
-        if len(partes[-1]) == 3 and len(partes) > 1:
+        if len(partes) > 1 and all(len(p) == 3 for p in partes[1:]):
             limpo = "".join(partes)
     try:
         val = float(limpo)
         return abs(val) if np.isfinite(val) else 0.0
     except Exception:
         digitos = re.sub(r"\D", "", raw)
-        return int(digitos) / 100.0 if digitos else 0.0
+        return float(digitos) if digitos else 0.0
 
 
 def _callback_formatar_moeda_input(key_input: str) -> None:
@@ -1677,7 +1677,7 @@ def renderizar_pagina_lancamentos(
         origem_l = o1.selectbox("Origem", ["MANUAL", "SISBANK", "OUTRA"], index=0, key="lanc_origem_sel")
         forma_l = o2.selectbox("Forma de pagamento", FORMAS_PAGAMENTO, index=0, key="lanc_forma_sel")
         desc_l = st.text_input("Descrição", placeholder="", key="lanc_desc_input")
-        valor_l = input_moeda_br("Valor (R$)", key="lanc_valor_moeda", valor_inicial=0.0)
+        valor_l = input_moeda_br("Valor (R$)", key="lanc_valor_moeda_v2", valor_inicial=0.0)
         dt_l = st.date_input("Data", value=date.today(), format="DD/MM/YYYY", key="lanc_data_input")
         guardar = st.button("Guardar lançamento", type="primary", key="btn_guardar_lancamento")
 
@@ -1707,7 +1707,7 @@ def renderizar_pagina_lancamentos(
                 usuario_atual,
                 f"{origem_l}/{forma_l} | {desc_limpa or '-'}",
             )
-            st.session_state["lanc_valor_moeda"] = formatar_moeda(0.0)
+            st.session_state["lanc_valor_moeda_v2"] = formatar_moeda(0.0)
             st.session_state["lanc_desc_input"] = ""
             st.success("Lançamento guardado.")
             st.rerun()
@@ -1762,7 +1762,7 @@ def renderizar_pagina_lancamentos(
         valor_atual = float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0)
 
         c1, c2, c3 = st.columns(3)
-        valor_e = input_moeda_br("Valor (R$)", key=f"edit_lanc_valor_{id_sel}", valor_inicial=valor_atual)
+        valor_e = input_moeda_br("Valor (R$)", key=f"edit_lanc_valor_v2_{id_sel}", valor_inicial=valor_atual)
         conf_atual = texto_limpo_ou_vazio(row_sel.get("conferencia")).upper() or "LANÇADO"
         conf_e = c2.selectbox(
             "Conferência",
@@ -2047,12 +2047,12 @@ def renderizar_pagina_transferencias_admin(sb: Client, df_lancamentos: pd.DataFr
     with col_t:
         perna_transf = st.radio("Tipo da transferência", ["ENTRADA", "SAIDA"], horizontal=True, key="admin_transf_perna")
     with col_v:
-        valor_transf = input_moeda_br("Valor da transferência (R$)", key="admin_transf_valor_manual", valor_inicial=0.0)
+        valor_transf = input_moeda_br("Valor da transferência (R$)", key="admin_transf_valor_manual_v2", valor_inicial=0.0)
     desc_transf = st.text_input("Descrição (opcional)", placeholder="", key="admin_transf_desc")
     if st.button("Lançar transferência", type="primary", key="btn_admin_gerar_transf"):
         ok, msg, _ = inserir_transferencia_manual_admin(sb, data_transf.strftime("%Y-%m-%d"), perna_transf, float(valor_transf), desc_transf, usuario_atual)
         if ok:
-            st.session_state["admin_transf_valor_manual"] = formatar_moeda(0.0)
+            st.session_state["admin_transf_valor_manual_v2"] = formatar_moeda(0.0)
             st.success(msg)
             st.rerun()
         else:
