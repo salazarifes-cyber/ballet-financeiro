@@ -1912,13 +1912,54 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
         st.markdown("</div>", unsafe_allow_html=True)
 
     if not df_alunas.empty and "nome" in df_alunas.columns:
-        nomes_preview = sorted({n for n in limpar_serie_texto_vazio(df_alunas["nome"]).tolist() if n})[:18]
-        if nomes_preview:
-            chips = "".join(renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", aluna=n) for n in nomes_preview)
-            st.markdown(
-                f'<div class="ballet-card"><strong>Acesso rápido por aluna (abre em nova página)</strong><br>{chips}</div>',
-                unsafe_allow_html=True,
-            )
+        todas_alunas = sorted({n for n in limpar_serie_texto_vazio(df_alunas["nome"]).tolist() if n})
+        if todas_alunas:
+            st.markdown('<div class="ballet-card">', unsafe_allow_html=True)
+            c_hdr, c_inp = st.columns([2.2, 1.3], vertical_alignment="center")
+            with c_hdr:
+                st.markdown("<strong>Acesso rápido por aluna (abre em nova página)</strong>", unsafe_allow_html=True)
+            with c_inp:
+                busca_rapida = st.text_input(
+                    "Buscar aluna",
+                    value="",
+                    placeholder="Pesquisar nome...",
+                    label_visibility="collapsed",
+                    key="res_busca_aluna_rapida",
+                )
+
+            termo_norm = _remover_acentos_lower(busca_rapida)
+            if termo_norm:
+                filtradas = [n for n in todas_alunas if termo_norm in _remover_acentos_lower(n)]
+                exatas = [n for n in filtradas if _remover_acentos_lower(n) == termo_norm]
+                alvo_direto = exatas[0] if exatas else (filtradas[0] if len(filtradas) == 1 else None)
+
+                if alvo_direto:
+                    url_alvo = html.escape(construir_url_nova_pagina("Lançamentos", aluna=alvo_direto), quote=True)
+                    nome_alvo_esc = html.escape(alvo_direto)
+                    st.markdown(
+                        f'<div style="margin:6px 0 8px 0;">'
+                        f'<a class="ballet-name-link" style="background:#9d3b63;color:#ffffff !important;border-color:#9d3b63;" '
+                        f'href="{url_alvo}" target="_blank" rel="noopener noreferrer">'
+                        f'Abrir página de {nome_alvo_esc} ↗</a></div>',
+                        unsafe_allow_html=True,
+                    )
+
+                if filtradas:
+                    chips = "".join(
+                        renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", aluna=n)
+                        for n in filtradas[:30]
+                    )
+                    extra_txt = f" <span style='color:#6f5360;font-size:0.8rem;'>(+{len(filtradas) - 30} encontradas)</span>" if len(filtradas) > 30 else ""
+                    st.markdown(f'<div style="margin-top:4px;">{chips}{extra_txt}</div>', unsafe_allow_html=True)
+                else:
+                    st.caption("Nenhuma aluna encontrada com esse nome.")
+            else:
+                chips = "".join(
+                    renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", aluna=n)
+                    for n in todas_alunas[:18]
+                )
+                st.markdown(f'<div style="margin-top:6px;">{chips}</div>', unsafe_allow_html=True)
+            st.markdown("</div>", unsafe_allow_html=True)
 
 
 def renderizar_pagina_lancamentos(
