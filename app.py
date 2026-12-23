@@ -627,6 +627,29 @@ def inserir_transferencia_manual_admin(
         return False, f"Falha ao gravar transferência: {exc}", None
 
 
+def _filtrar_categorias_por_tipo(df_categorias: pd.DataFrame, tipo_lanc: str) -> list[str]:
+    if df_categorias.empty or "nome" not in df_categorias.columns:
+        return []
+    tipo_alvo = str(tipo_lanc or "").upper().strip()
+    nomes_col = limpar_serie_texto_vazio(df_categorias["nome"])
+    col_tipo = next(
+        (c for c in df_categorias.columns if _remover_acentos_lower(str(c)) in {"tipo", "tipo_padrao", "natureza"}),
+        None,
+    )
+    if col_tipo is None:
+        return sorted({n for n in nomes_col.tolist() if n})
+
+    tipos_norm = limpar_serie_texto_vazio(df_categorias[col_tipo]).str.upper()
+    if tipo_alvo == "ENTRADA":
+        aceitos = {"ENTRADA", "ENTRADAS", "RECEITA", "AMBOS"}
+    else:
+        aceitos = {"SAIDA", "SAÍDA", "SAIDAS", "DESPESA", "AMBOS"}
+
+    mask = tipos_norm.isin(aceitos)
+    selecionadas = {n for n in nomes_col[mask].tolist() if n}
+    return sorted(selecionadas)
+
+
 # ---------------------------------------------------------------------------
 # Relatórios: entradas_diarias, saidas e fluxo_caixa (sem saldo inicial)
 # ---------------------------------------------------------------------------
@@ -1472,11 +1495,6 @@ def renderizar_pagina_lancamentos(
         if (not df_alunas.empty and "nome" in df_alunas.columns)
         else []
     )
-    lista_cats = (
-        sorted({c for c in limpar_serie_texto_vazio(df_categorias["nome"]).tolist() if c})
-        if (not df_categorias.empty and "nome" in df_categorias.columns)
-        else []
-    )
 
     modo_key = "lanc_modo_aba"
     if modo_key not in st.session_state:
@@ -1512,7 +1530,6 @@ def renderizar_pagina_lancamentos(
         if "lanc_tipo_btn" not in st.session_state:
             st.session_state["lanc_tipo_btn"] = "ENTRADA"
 
-        # 1.ª opção: Tipo (ENTRADA ou SAÍDA)
         st.caption("Tipo")
         t1, t2 = st.columns(2)
         if t1.button(
@@ -1535,6 +1552,8 @@ def renderizar_pagina_lancamentos(
         tipo_l = st.session_state["lanc_tipo_btn"]
         st.success(f"Selecionado: {'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'}")
 
+        lista_cats_filtradas = _filtrar_categorias_por_tipo(df_categorias, tipo_l)
+
         aluna_sel = st.selectbox(
             "Nome / Aluna",
             options=[""] + lista_alunas + ["Outro"],
@@ -1543,11 +1562,11 @@ def renderizar_pagina_lancamentos(
             key="lanc_aluna_sel",
         )
         cat_sel = st.selectbox(
-            "Categoria",
-            options=[""] + lista_cats,
+            f"Categoria ({'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'})",
+            options=[""] + lista_cats_filtradas,
             index=0,
             placeholder="Digite para pesquisar ou selecione...",
-            key="lanc_cat_sel",
+            key=f"lanc_cat_sel_{tipo_l}",
         )
 
         with st.form("form_novo_lancamento_layout"):
@@ -1698,34 +1717,233 @@ def renderizar_pagina_lancamentos(
             st.dataframe(formatar_df_br(df_aud.tail(200)), use_container_width=True, hide_index=True)
 
 
-def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str) -> None:
+def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
     st.subheader("Alunas")
-    with st.form("form_inserir_aluna"):
-        nome_a = st.text_input("Nome da aluna", placeholder="")
-        resp_a = st.text_input("Responsável (opcional)", placeholder="")
-        ok_a = st.form_submit_button("Adicionar aluna", type="primary")
-    if ok_a and texto_limpo_ou_vazio(nome_a):
-        sb.table("alunas").insert(
-            {"nome": texto_limpo_ou_vazio(nome_a), "responsavel": texto_limpo_ou_vazio(resp_a) or None}
-        ).execute()
-        registrar_auditoria(sb, None, texto_limpo_ou_vazio(nome_a), "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
-        st.success("Aluna adicionada.")
-        st.rerun()
-    st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
+
+    modo_key = "alunas_modo_aba"
+    if modo_key not in st.session_state:
+        st.session_state[modo_key] = "novo"
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button(
+        "+ Nova aluna",
+        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
+        use_container_width=True,
+        key="btn_modo_nova_aluna",
+    ):
+        st.session_state[modo_key] = "novo"
+    if b2.button(
+        "Editar / Excluir por ID",
+        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
+        use_container_width=True,
+        key="btn_modo_editar_aluna",
+    ):
+        st.session_state[modo_key] = "editar"
+    if b3.button(
+        "Histórico de modificações",
+        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
+        use_container_width=True,
+        key="btn_modo_hist_aluna",
+    ):
+        st.session_state[modo_key] = "historico"
+
+    modo_atual = st.session_state[modo_key]
+
+    if modo_atual == "novo":
+        st.markdown("### Nova aluna")
+        with st.form("form_inserir_aluna"):
+            nome_a = st.text_input("Nome da aluna", placeholder="")
+            resp_a = st.text_input("Responsável (opcional)", placeholder="")
+            ok_a = st.form_submit_button("Adicionar aluna", type="primary")
+        if ok_a:
+            nome_limpo = texto_limpo_ou_vazio(nome_a)
+            if not nome_limpo:
+                st.warning("Informe o nome da aluna.")
+                return
+            payload = {"nome": nome_limpo}
+            if "responsavel" in df_alunas.columns:
+                payload["responsavel"] = texto_limpo_ou_vazio(resp_a) or None
+            sb.table("alunas").insert(payload).execute()
+            registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
+            st.success("Aluna adicionada.")
+            st.rerun()
+        st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
+
+    elif modo_atual == "editar":
+        st.markdown("### Editar / Excluir por ID")
+        if df_alunas.empty or "id" not in df_alunas.columns:
+            st.info("Sem alunas cadastradas.")
+            return
+
+        f1, f2 = st.columns([1.6, 1.2])
+        busca = f1.text_input("Pesquisar aluna", value="", placeholder="Digite o nome...", key="aluna_busca_edit")
+        df_view = df_alunas.copy()
+        if texto_limpo_ou_vazio(busca):
+            mask = limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)
+            df_view = df_view[mask].copy()
+
+        ids = df_view["id"].dropna().astype(int).tolist()
+        id_sel = f2.selectbox("ID da aluna", ids if ids else [], key="sel_id_aluna_edit")
+
+        st.dataframe(formatar_df_br(df_view), use_container_width=True, hide_index=True)
+        if not ids or id_sel is None:
+            st.info("Nenhuma aluna encontrada.")
+            return
+
+        row_sel = df_view[df_view["id"] == id_sel].iloc[0]
+        nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
+        resp_atual = texto_limpo_ou_vazio(row_sel.get("responsavel"))
+        ativa_atual = bool(row_sel.get("ativa", True)) if "ativa" in df_view.columns else True
+
+        with st.form(f"form_editar_aluna_{id_sel}"):
+            c1, c2 = st.columns([2, 1])
+            nome_e = c1.text_input("Nome da aluna", value=nome_atual)
+            ativa_e = c2.checkbox("Ativa", value=ativa_atual) if "ativa" in df_view.columns else True
+            resp_e = st.text_input("Responsável (opcional)", value=resp_atual) if "responsavel" in df_view.columns else resp_atual
+            b_upd, b_del = st.columns(2)
+            guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
+            excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
+
+        if guardar_ed:
+            nome_save = texto_limpo_ou_vazio(nome_e)
+            if not nome_save:
+                st.warning("O nome não pode ficar vazio.")
+                return
+            upd = {"nome": nome_save}
+            if "responsavel" in df_view.columns:
+                upd["responsavel"] = texto_limpo_ou_vazio(resp_e) or None
+            if "ativa" in df_view.columns:
+                upd["ativa"] = bool(ativa_e)
+            sb.table("alunas").update(upd).eq("id", int(id_sel)).execute()
+            registrar_auditoria(sb, int(id_sel), f"Aluna #{id_sel} — {nome_save}", "EDITAR_ALUNA", usuario_atual, f"ativa={ativa_e}")
+            st.success("Aluna atualizada.")
+            st.rerun()
+        if excluir_ed:
+            sb.table("alunas").delete().eq("id", int(id_sel)).execute()
+            registrar_auditoria(sb, int(id_sel), f"Aluna #{id_sel} — {nome_atual}", "EXCLUIR_ALUNA", usuario_atual, "Removida pelo admin")
+            st.success("Aluna excluída.")
+            st.rerun()
+
+    else:
+        st.markdown("### Histórico de modificações")
+        df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
+        if df_aud.empty:
+            st.info("Sem registos de auditoria.")
+        else:
+            mask = limpar_serie_texto_vazio(df_aud.get("acao", pd.Series("", index=df_aud.index))).str.contains("ALUNA", case=False, na=False)
+            st.dataframe(formatar_df_br(df_aud[mask].tail(200)), use_container_width=True, hide_index=True)
 
 
-def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuario_atual: str) -> None:
+def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
     st.subheader("Categorias")
-    with st.form("form_inserir_categoria"):
-        nome_c = st.text_input("Nome da categoria", placeholder="")
-        tipo_c = st.selectbox("Tipo padrão", ["ENTRADA", "SAIDA", "AMBOS"])
-        ok_c = st.form_submit_button("Adicionar categoria", type="primary")
-    if ok_c and texto_limpo_ou_vazio(nome_c):
-        sb.table("categorias").insert({"nome": texto_limpo_ou_vazio(nome_c), "tipo": tipo_c}).execute()
-        registrar_auditoria(sb, None, texto_limpo_ou_vazio(nome_c), "CRIAR_CATEGORIA", usuario_atual, tipo_c)
-        st.success("Categoria adicionada.")
-        st.rerun()
-    st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
+
+    modo_key = "cats_modo_aba"
+    if modo_key not in st.session_state:
+        st.session_state[modo_key] = "novo"
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button(
+        "+ Nova categoria",
+        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
+        use_container_width=True,
+        key="btn_modo_nova_cat",
+    ):
+        st.session_state[modo_key] = "novo"
+    if b2.button(
+        "Editar / Excluir por ID",
+        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
+        use_container_width=True,
+        key="btn_modo_editar_cat",
+    ):
+        st.session_state[modo_key] = "editar"
+    if b3.button(
+        "Histórico de modificações",
+        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
+        use_container_width=True,
+        key="btn_modo_hist_cat",
+    ):
+        st.session_state[modo_key] = "historico"
+
+    modo_atual = st.session_state[modo_key]
+
+    if modo_atual == "novo":
+        st.markdown("### Nova categoria")
+        with st.form("form_inserir_categoria"):
+            nome_c = st.text_input("Nome da categoria", placeholder="")
+            tipo_c = st.selectbox("Tipo padrão", ["ENTRADA", "SAIDA", "AMBOS"])
+            ok_c = st.form_submit_button("Adicionar categoria", type="primary")
+        if ok_c:
+            nome_limpo = texto_limpo_ou_vazio(nome_c)
+            if not nome_limpo:
+                st.warning("Informe o nome da categoria.")
+                return
+            sb.table("categorias").insert({"nome": nome_limpo, "tipo": tipo_c}).execute()
+            registrar_auditoria(sb, None, nome_limpo, "CRIAR_CATEGORIA", usuario_atual, tipo_c)
+            st.success("Categoria adicionada.")
+            st.rerun()
+        st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
+
+    elif modo_atual == "editar":
+        st.markdown("### Editar / Excluir por ID")
+        if df_categorias.empty or "id" not in df_categorias.columns:
+            st.info("Sem categorias cadastradas.")
+            return
+
+        f1, f2, f3 = st.columns([1.2, 1.4, 1.2])
+        tipo_filtro = f1.selectbox("Filtrar por tipo", ["Todos", "ENTRADA", "SAIDA", "AMBOS"], key="cat_filtro_tipo")
+        busca = f2.text_input("Pesquisar categoria", value="", placeholder="Digite o nome...", key="cat_busca_edit")
+
+        df_view = df_categorias.copy()
+        if tipo_filtro != "Todos" and "tipo" in df_view.columns:
+            df_view = df_view[limpar_serie_texto_vazio(df_view["tipo"]).str.upper() == tipo_filtro].copy()
+        if texto_limpo_ou_vazio(busca):
+            mask = limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)
+            df_view = df_view[mask].copy()
+
+        ids = df_view["id"].dropna().astype(int).tolist()
+        id_sel = f3.selectbox("ID da categoria", ids if ids else [], key="sel_id_cat_edit")
+
+        st.dataframe(formatar_df_br(df_view), use_container_width=True, hide_index=True)
+        if not ids or id_sel is None:
+            st.info("Nenhuma categoria encontrada.")
+            return
+
+        row_sel = df_view[df_view["id"] == id_sel].iloc[0]
+        nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
+        tipo_atual = texto_limpo_ou_vazio(row_sel.get("tipo")).upper() or "AMBOS"
+        opcoes_tipo = ["ENTRADA", "SAIDA", "AMBOS"]
+
+        with st.form(f"form_editar_categoria_{id_sel}"):
+            c1, c2 = st.columns([2, 1])
+            nome_e = c1.text_input("Nome da categoria", value=nome_atual)
+            tipo_e = c2.selectbox("Tipo padrão", opcoes_tipo, index=opcoes_tipo.index(tipo_atual) if tipo_atual in opcoes_tipo else 2)
+            b_upd, b_del = st.columns(2)
+            guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
+            excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
+
+        if guardar_ed:
+            nome_save = texto_limpo_ou_vazio(nome_e)
+            if not nome_save:
+                st.warning("O nome não pode ficar vazio.")
+                return
+            sb.table("categorias").update({"nome": nome_save, "tipo": tipo_e}).eq("id", int(id_sel)).execute()
+            registrar_auditoria(sb, int(id_sel), f"Categoria #{id_sel} — {nome_save}", "EDITAR_CATEGORIA", usuario_atual, tipo_e)
+            st.success("Categoria atualizada.")
+            st.rerun()
+        if excluir_ed:
+            sb.table("categorias").delete().eq("id", int(id_sel)).execute()
+            registrar_auditoria(sb, int(id_sel), f"Categoria #{id_sel} — {nome_atual}", "EXCLUIR_CATEGORIA", usuario_atual, "Removida pelo admin")
+            st.success("Categoria excluída.")
+            st.rerun()
+
+    else:
+        st.markdown("### Histórico de modificações")
+        df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
+        if df_aud.empty:
+            st.info("Sem registos de auditoria.")
+        else:
+            mask = limpar_serie_texto_vazio(df_aud.get("acao", pd.Series("", index=df_aud.index))).str.contains("CATEGORIA", case=False, na=False)
+            st.dataframe(formatar_df_br(df_aud[mask].tail(200)), use_container_width=True, hide_index=True)
 
 
 def renderizar_pagina_transferencias_admin(sb: Client, df_lancamentos: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
@@ -1821,9 +2039,9 @@ def main() -> None:
         elif pagina == "Lançamentos":
             renderizar_pagina_lancamentos(sb, df_lancamentos, df_alunas, df_categorias, usuario_atual, eh_admin)
         elif pagina == "Inserir aluna":
-            renderizar_pagina_alunas(sb, df_alunas, usuario_atual)
+            renderizar_pagina_alunas(sb, df_alunas, usuario_atual, eh_admin)
         elif pagina == "Inserir categoria":
-            renderizar_pagina_categorias(sb, df_categorias, usuario_atual)
+            renderizar_pagina_categorias(sb, df_categorias, usuario_atual, eh_admin)
         elif pagina == "Conferência":
             st.subheader("Conferência, Conciliação SisBank e Exportação")
             modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(
