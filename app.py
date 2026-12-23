@@ -369,6 +369,13 @@ def apenas_digitos(valor: object) -> str:
     return re.sub(r"\D", "", texto_limpo_ou_vazio(valor))
 
 
+def inteiro_seguro(valor: object, padrao: int = 0) -> int:
+    num = pd.to_numeric(valor, errors="coerce")
+    if num is None or pd.isna(num) or not np.isfinite(float(num)):
+        return int(padrao)
+    return int(round(float(num)))
+
+
 def validar_senha_regra(senha: str) -> tuple[bool, str]:
     s = senha or ""
     if len(s) < 6:
@@ -2595,15 +2602,16 @@ def renderizar_pagina_cobrancas(sb: Client, df_alunas: pd.DataFrame, usuario_atu
             st.info("Cadastre alunas primeiro.")
         else:
             mapa_alunas = {
-                f"#{int(r['id'])} — {texto_limpo_ou_vazio(r.get('nome'))}": r.to_dict()
+                f"#{inteiro_seguro(r.get('id'), 0)} — {texto_limpo_ou_vazio(r.get('nome'))}": r.to_dict()
                 for _, r in df_alunas.iterrows()
                 if pd.notna(r.get("id"))
             }
             c1, c2, c3, c4 = st.columns([2.0, 1.0, 1.0, 1.0])
             chave_aluna = c1.selectbox("Aluna", list(mapa_alunas.keys()), key="cob_aluna_sel")
             aluna_row = mapa_alunas[chave_aluna]
-            valor_padrao = float(pd.to_numeric(aluna_row.get("valor_mensalidade"), errors="coerce") or 0.0)
-            dia_padrao = int(pd.to_numeric(aluna_row.get("dia_vencimento"), errors="coerce") or 10)
+            valor_num = pd.to_numeric(aluna_row.get("valor_mensalidade"), errors="coerce")
+            valor_padrao = float(valor_num) if pd.notna(valor_num) and np.isfinite(float(valor_num)) else 0.0
+            dia_padrao = inteiro_seguro(aluna_row.get("dia_vencimento"), 10)
             hoje = date.today()
             venc_padrao = min(max(dia_padrao, 1), 28)
             venc_sug = date(hoje.year, hoje.month, venc_padrao)
