@@ -7,3 +7,4 @@ python-calamine
 xlrd
 matplotlib
 pypdf
+requests
