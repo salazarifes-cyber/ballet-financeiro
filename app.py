@@ -586,6 +586,7 @@ def formatar_df_br(
             or col_low.startswith("sai_")
             or col_low.startswith("dif_")
             or col_low.startswith("transf_")
+            or col_low.startswith("saldo_")
         ):
             nums = pd.to_numeric(out[col], errors="coerce")
             mask = nums.notna()
@@ -809,6 +810,49 @@ def _agrupar_por_data_dt(df: pd.DataFrame, col_val: str) -> pd.Series:
     s = d_valid.groupby("data_dt")[col_val].sum()
     s.index.name = "data_dt"
     return s
+
+
+def eh_planilha_fluxo_caixa_diario(df: pd.DataFrame) -> bool:
+    if df is None or df.empty:
+        return False
+    cols_norm = {_remover_acentos_lower(str(c)) for c in df.columns}
+    tem_dia = any("dia da transacao" in c or c == "dia" for c in cols_norm)
+    tem_rec = any("total recebimentos" in c or "recebimentos" in c for c in cols_norm)
+    tem_pag = any("total pagamentos" in c or "pagamentos" in c for c in cols_norm)
+    return tem_dia and tem_rec and tem_pag
+
+
+def parse_fluxo_caixa_diario(df: pd.DataFrame) -> pd.DataFrame:
+    mapa_cols = {_remover_acentos_lower(str(c)): c for c in df.columns}
+
+    def _achar(termos: tuple[str, ...]) -> str | None:
+        for k, orig in mapa_cols.items():
+            if any(t in k for t in termos):
+                return orig
+        return None
+
+    col_dia = _achar(("dia da transacao", "dia"))
+    col_rec = _achar(("total recebimentos", "recebimentos"))
+    col_pag = _achar(("total pagamentos", "pagamentos"))
+    col_saldo_dia = _achar(("saldo do dia",))
+    col_saldo = _achar(("saldo",))
+
+    if not col_dia or not col_rec or not col_pag:
+        return pd.DataFrame()
+
+    out = pd.DataFrame(
+        {
+            "data_dt": parse_datas_seguro(df[col_dia]),
+            "ent_fc": parse_valor_br(df[col_rec]).abs(),
+            "sai_fc": parse_valor_br(df[col_pag]).abs(),
+        }
+    )
+    if col_saldo_dia:
+        out["saldo_dia_fc"] = parse_valor_br(df[col_saldo_dia])
+    if col_saldo and col_saldo != col_saldo_dia:
+        out["saldo_acum_fc"] = parse_valor_br(df[col_saldo])
+
+    return out[out["data_dt"].notna()].copy()
 
 
 def _marcar_linhas_exclusivas(
@@ -2711,7 +2755,7 @@ def main() -> None:
             with tab1:
                 st.write(
                     "Escolha o mês/ano e envie o relatório PDF (`pagamento_por_dia.pdf`) "
-                    "ou folha de cálculo (.csv, .xlsx ou .xls) para comparar."
+                    "ou folha de cálculo (.csv, .xlsx ou .xls, incluindo `fluxo_caixa.xls`) para comparar."
                 )
                 meses_conf = (
                     obter_opcoes_mes_ano(df_lancamentos["data"])
@@ -2743,7 +2787,7 @@ def main() -> None:
                 with col_cfg1:
                     base_origens = st.selectbox(
                         "Cruzar sistema com",
-                        ["MANUAL", "TODOS"],
+                        ["TODOS", "MANUAL"],
                         key="conc_base_origens",
                     )
                 with col_cfg2:
@@ -3040,137 +3084,337 @@ def main() -> None:
                             df_ext = pd.DataFrame()
 
                         if not df_ext.empty:
-                            cols_ext = list(df_ext.columns)
-                            m1, m2, m3, m4 = st.columns(4)
-                            with m1:
-                                col_data = st.selectbox("Coluna Data", cols_ext, key="ext_col_data")
-                            with m2:
-                                default_val_idx = 1 if len(cols_ext) > 1 else 0
-                                col_valor = st.selectbox(
-                                    "Coluna Valor", cols_ext, index=default_val_idx, key="ext_col_valor"
+                            if eh_planilha_fluxo_caixa_diario(df_ext):
+                                st.info(
+                                    "Formato **Fluxo de Caixa diário** detectado — "
+                                    "comparando totais por dia com o sistema."
                                 )
-                            with m3:
-                                col_desc = st.selectbox(
-                                    "Coluna Descrição", ["(nenhuma)"] + cols_ext, key="ext_col_desc"
-                                )
-                            with m4:
-                                col_tipo = st.selectbox(
-                                    "Coluna Tipo (opcional)",
-                                    ["(inferir pelo sinal)"] + cols_ext,
-                                    key="ext_col_tipo",
-                                )
+                                df_fc = parse_fluxo_caixa_diario(df_ext)
 
-                            valores_raw = parse_valor_br(df_ext[col_valor])
-                            datas_raw = parse_datas_seguro(df_ext[col_data])
-
-                            if col_tipo != "(inferir pelo sinal)":
-                                tipos_ext = (
-                                    df_ext[col_tipo]
-                                    .fillna("")
-                                    .astype(str)
-                                    .str.upper()
-                                    .apply(
-                                        lambda x: "SAIDA"
-                                        if any(k in x for k in ("SAID", "DEB", "PAG", "DÉB"))
-                                        else "ENTRADA"
-                                    )
-                                )
-                            else:
-                                tipos_ext = np.where(valores_raw < 0, "SAIDA", "ENTRADA")
-
-                            df_ext_norm = pd.DataFrame(
-                                {
-                                    "_dt": datas_raw,
-                                    "_val_abs": valores_raw.abs(),
-                                    "_tipo": tipos_ext,
-                                    "_desc": df_ext[col_desc].fillna("").astype(str)
-                                    if col_desc != "(nenhuma)"
-                                    else "",
-                                }
-                            )
-
-                            if mes_conf != "Todos":
-                                if mes_conf == "Sem data":
-                                    df_ext_norm = df_ext_norm[df_ext_norm["_dt"].isna()].copy()
-                                else:
-                                    df_ext_norm = df_ext_norm[
-                                        df_ext_norm["_dt"].dt.strftime("%m/%Y") == mes_conf
-                                    ].copy()
-
-                            df_sis = df_lancamentos.copy()
-                            if not df_sis.empty:
-                                if base_origens == "MANUAL" and "origem" in df_sis.columns:
-                                    df_sis = df_sis[
-                                        df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
-                                    ]
-
-                                df_sis["_dt"] = parse_datas_seguro(
-                                    df_sis.get("data", pd.Series("", index=df_sis.index))
-                                )
                                 if mes_conf != "Todos":
                                     if mes_conf == "Sem data":
-                                        df_sis = df_sis[df_sis["_dt"].isna()].copy()
+                                        df_fc = df_fc[df_fc["data_dt"].isna()].copy()
                                     else:
-                                        df_sis = df_sis[
-                                            df_sis["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                        df_fc = df_fc[
+                                            df_fc["data_dt"].dt.strftime("%m/%Y") == mes_conf
                                         ].copy()
 
-                                df_sis["_aluna_norm"] = [
-                                    resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
-                                    for _, r in df_sis.iterrows()
-                                ]
-                                if busca_aluna_conf:
-                                    df_sis = df_sis[
-                                        df_sis["_aluna_norm"]
-                                        .str.lower()
-                                        .str.contains(busca_aluna_conf, regex=False)
-                                    ].copy()
+                                df_sis = df_lancamentos.copy()
+                                if not df_sis.empty:
+                                    df_sis["data_dt"] = parse_datas_seguro(
+                                        df_sis.get("data", pd.Series("", index=df_sis.index))
+                                    )
+                                    if mes_conf != "Todos":
+                                        if mes_conf == "Sem data":
+                                            df_sis = df_sis[df_sis["data_dt"].isna()].copy()
+                                        else:
+                                            df_sis = df_sis[
+                                                df_sis["data_dt"].dt.strftime("%m/%Y") == mes_conf
+                                            ].copy()
 
-                                df_sis["_val_abs"] = pd.to_numeric(
-                                    df_sis.get("valor"), errors="coerce"
-                                ).fillna(0.0).abs()
-                                df_sis["_tipo"] = (
-                                    df_sis.get("tipo", pd.Series("", index=df_sis.index))
-                                    .fillna("")
-                                    .astype(str)
-                                    .str.upper()
-                                )
-                                df_sis["_titulo_curto"] = [
-                                    montar_titulo_lancamento(r.to_dict(), mapa_id_aluna)
-                                    for _, r in df_sis.iterrows()
-                                ]
+                                    if base_origens == "MANUAL" and "origem" in df_sis.columns:
+                                        df_sis = df_sis[
+                                            df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
+                                        ].copy()
 
-                                df_conc_final = conciliar_extrato(
-                                    df_sistema=df_sis,
-                                    df_extrato_norm=df_ext_norm,
-                                    janela_dias=janela_dias,
-                                    tol_valor=tol_valor,
+                                    df_sis["_aluna_norm"] = [
+                                        resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                                        for _, r in df_sis.iterrows()
+                                    ]
+                                    if busca_aluna_conf:
+                                        df_sis = df_sis[
+                                            df_sis["_aluna_norm"]
+                                            .str.lower()
+                                            .str.contains(busca_aluna_conf, regex=False)
+                                        ].copy()
+
+                                    df_sis["_val"] = pd.to_numeric(
+                                        df_sis.get("valor"), errors="coerce"
+                                    ).fillna(0.0).abs()
+                                    df_sis["_tipo"] = (
+                                        df_sis.get("tipo", pd.Series("", index=df_sis.index))
+                                        .fillna("")
+                                        .astype(str)
+                                        .str.upper()
+                                        .str.strip()
+                                    )
+                                else:
+                                    df_sis = pd.DataFrame(columns=["data_dt", "_val", "_tipo"])
+
+                                ent_fc = _agrupar_por_data_dt(df_fc, "ent_fc")
+                                sai_fc = _agrupar_por_data_dt(df_fc, "sai_fc")
+                                ent_sis = _agrupar_por_data_dt(
+                                    df_sis[df_sis["_tipo"] == "ENTRADA"], "_val"
+                                )
+                                sai_sis = _agrupar_por_data_dt(
+                                    df_sis[df_sis["_tipo"] == "SAIDA"], "_val"
                                 )
 
-                                qtd_ok = int((df_conc_final["status"] == "CONCILIADO").sum())
-                                qtd_sis = int((df_conc_final["status"] == "SO_NO_SISTEMA").sum())
-                                qtd_ext = int((df_conc_final["status"] == "SO_NO_EXTRATO").sum())
+                                comp_op = (
+                                    pd.DataFrame(
+                                        {
+                                            "ent_fc": ent_fc,
+                                            "ent_sis": ent_sis,
+                                            "sai_fc": sai_fc,
+                                            "sai_sis": sai_sis,
+                                        }
+                                    )
+                                    .fillna(0.0)
+                                    .reset_index()
+                                )
+                                if "index" in comp_op.columns and "data_dt" not in comp_op.columns:
+                                    comp_op = comp_op.rename(columns={"index": "data_dt"})
 
-                                k1, k2, k3 = st.columns(3)
-                                k1.metric("Conciliados", qtd_ok)
-                                k2.metric("Só no sistema", qtd_sis)
-                                k3.metric("Só no extrato", qtd_ext)
+                                if comp_op.empty or "data_dt" not in comp_op.columns:
+                                    st.info("Sem linhas para comparar no período.")
+                                else:
+                                    comp_op["data_dt"] = pd.to_datetime(comp_op["data_dt"], errors="coerce")
+                                    comp_op = comp_op.sort_values("data_dt")
+                                    comp_op["dif_ent"] = comp_op["ent_sis"] - comp_op["ent_fc"]
+                                    comp_op["dif_sai"] = comp_op["sai_sis"] - comp_op["sai_fc"]
+                                    comp_op["dif_liq"] = (
+                                        comp_op["ent_sis"] - comp_op["sai_sis"]
+                                    ) - (comp_op["ent_fc"] - comp_op["sai_fc"])
+                                    comp_op["status"] = np.where(
+                                        (comp_op["dif_ent"].abs() <= tol_valor)
+                                        & (comp_op["dif_sai"].abs() <= tol_valor),
+                                        "OK",
+                                        "DIVERGENTE",
+                                    )
+                                    comp_op["data"] = comp_op["data_dt"].dt.strftime("%d/%m/%Y")
 
-                                filtro_conc = st.selectbox(
-                                    "Mostrar",
-                                    ["Todos", "SO_NO_SISTEMA", "SO_NO_EXTRATO", "CONCILIADO"],
-                                    key="filtro_conc_status",
+                                    cols_comp = [
+                                        "data",
+                                        "ent_fc",
+                                        "ent_sis",
+                                        "dif_ent",
+                                        "sai_fc",
+                                        "sai_sis",
+                                        "dif_sai",
+                                        "dif_liq",
+                                        "status",
+                                    ]
+                                    df_comp_op_export = comp_op[cols_comp].copy()
+
+                                    st.markdown("### Conferência diária — Fluxo de Caixa vs. Sistema")
+                                    st.dataframe(
+                                        formatar_df_br(df_comp_op_export),
+                                        use_container_width=True,
+                                        hide_index=True,
+                                    )
+
+                                    divergentes = comp_op[comp_op["status"] == "DIVERGENTE"]
+                                    if not divergentes.empty:
+                                        st.markdown(
+                                            "### Detalhes dos dias DIVERGENTE (clique para abrir)"
+                                        )
+                                        chave_div_fc = "conf_dia_div_fc_ativo"
+                                        dias_div_fc = divergentes["data"].tolist()
+                                        cols_btns_fc = st.columns(min(len(dias_div_fc), 5))
+                                        for idx_d, dia_str in enumerate(dias_div_fc):
+                                            with cols_btns_fc[idx_d % len(cols_btns_fc)]:
+                                                ativo = st.session_state.get(chave_div_fc) == dia_str
+                                                if st.button(
+                                                    f"🔴 {dia_str} — DIVERGENTE",
+                                                    key=f"btn_div_fc_{dia_str}",
+                                                    type="primary" if ativo else "secondary",
+                                                    use_container_width=True,
+                                                ):
+                                                    st.session_state[chave_div_fc] = (
+                                                        None if ativo else dia_str
+                                                    )
+                                                    st.rerun()
+
+                                        for _, row_div in divergentes.iterrows():
+                                            dia_str = row_div["data"]
+                                            dt_ref = row_div["data_dt"]
+                                            expandido = st.session_state.get(chave_div_fc) == dia_str
+                                            titulo_exp = (
+                                                f"{dia_str} — DIVERGENTE | "
+                                                f"dif_ent: {formatar_moeda(float(row_div['dif_ent']))} | "
+                                                f"dif_sai: {formatar_moeda(float(row_div['dif_sai']))} | "
+                                                f"dif_liq: {formatar_moeda(float(row_div['dif_liq']))}"
+                                            )
+                                            with st.expander(titulo_exp, expanded=expandido):
+                                                m_d1, m_d2, m_d3 = st.columns(3)
+                                                m_d1.metric(
+                                                    "Dif. Entradas (Sis - Fluxo)",
+                                                    formatar_moeda(float(row_div["dif_ent"])),
+                                                    delta=f"Fluxo {formatar_moeda(float(row_div['ent_fc']))} | Sis {formatar_moeda(float(row_div['ent_sis']))}",
+                                                )
+                                                m_d2.metric(
+                                                    "Dif. Saídas (Sis - Fluxo)",
+                                                    formatar_moeda(float(row_div["dif_sai"])),
+                                                    delta=f"Fluxo {formatar_moeda(float(row_div['sai_fc']))} | Sis {formatar_moeda(float(row_div['sai_sis']))}",
+                                                )
+                                                m_d3.metric(
+                                                    "Dif. Líquida",
+                                                    formatar_moeda(float(row_div["dif_liq"])),
+                                                )
+
+                                                df_sis_dia = (
+                                                    df_sis[df_sis["data_dt"] == dt_ref].copy()
+                                                    if not df_sis.empty and "data_dt" in df_sis.columns
+                                                    else pd.DataFrame()
+                                                )
+                                                st.markdown("**Lançamentos do Sistema neste dia**")
+                                                if df_sis_dia.empty:
+                                                    st.info("Sem lançamentos no sistema para este dia.")
+                                                else:
+                                                    cols_s_dia = [
+                                                        c
+                                                        for c in (
+                                                            "id",
+                                                            "tipo",
+                                                            "origem",
+                                                            "_aluna_norm",
+                                                            "categoria",
+                                                            "descricao",
+                                                            "valor",
+                                                        )
+                                                        if c in df_sis_dia.columns
+                                                    ]
+                                                    st.dataframe(
+                                                        formatar_df_br(
+                                                            df_sis_dia[cols_s_dia].rename(
+                                                                columns={"_aluna_norm": "aluna"}
+                                                            )
+                                                        ),
+                                                        use_container_width=True,
+                                                        hide_index=True,
+                                                    )
+                            else:
+                                cols_ext = list(df_ext.columns)
+                                m1, m2, m3, m4 = st.columns(4)
+                                with m1:
+                                    col_data = st.selectbox("Coluna Data", cols_ext, key="ext_col_data")
+                                with m2:
+                                    default_val_idx = 1 if len(cols_ext) > 1 else 0
+                                    col_valor = st.selectbox(
+                                        "Coluna Valor", cols_ext, index=default_val_idx, key="ext_col_valor"
+                                    )
+                                with m3:
+                                    col_desc = st.selectbox(
+                                        "Coluna Descrição", ["(nenhuma)"] + cols_ext, key="ext_col_desc"
+                                    )
+                                with m4:
+                                    col_tipo = st.selectbox(
+                                        "Coluna Tipo (opcional)",
+                                        ["(inferir pelo sinal)"] + cols_ext,
+                                        key="ext_col_tipo",
+                                    )
+
+                                valores_raw = parse_valor_br(df_ext[col_valor])
+                                datas_raw = parse_datas_seguro(df_ext[col_data])
+
+                                if col_tipo != "(inferir pelo sinal)":
+                                    tipos_ext = (
+                                        df_ext[col_tipo]
+                                        .fillna("")
+                                        .astype(str)
+                                        .str.upper()
+                                        .apply(
+                                            lambda x: "SAIDA"
+                                            if any(k in x for k in ("SAID", "DEB", "PAG", "DÉB"))
+                                            else "ENTRADA"
+                                        )
+                                    )
+                                else:
+                                    tipos_ext = np.where(valores_raw < 0, "SAIDA", "ENTRADA")
+
+                                df_ext_norm = pd.DataFrame(
+                                    {
+                                        "_dt": datas_raw,
+                                        "_val_abs": valores_raw.abs(),
+                                        "_tipo": tipos_ext,
+                                        "_desc": df_ext[col_desc].fillna("").astype(str)
+                                        if col_desc != "(nenhuma)"
+                                        else "",
+                                    }
                                 )
-                                df_conc_view = (
-                                    df_conc_final
-                                    if filtro_conc == "Todos"
-                                    else df_conc_final[df_conc_final["status"] == filtro_conc]
-                                )
-                                st.dataframe(
-                                    formatar_df_br(df_conc_view),
-                                    use_container_width=True,
-                                    hide_index=True,
-                                )
+
+                                if mes_conf != "Todos":
+                                    if mes_conf == "Sem data":
+                                        df_ext_norm = df_ext_norm[df_ext_norm["_dt"].isna()].copy()
+                                    else:
+                                        df_ext_norm = df_ext_norm[
+                                            df_ext_norm["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                        ].copy()
+
+                                df_sis = df_lancamentos.copy()
+                                if not df_sis.empty:
+                                    if base_origens == "MANUAL" and "origem" in df_sis.columns:
+                                        df_sis = df_sis[
+                                            df_sis["origem"].fillna("").astype(str).str.upper() == "MANUAL"
+                                        ]
+
+                                    df_sis["_dt"] = parse_datas_seguro(
+                                        df_sis.get("data", pd.Series("", index=df_sis.index))
+                                    )
+                                    if mes_conf != "Todos":
+                                        if mes_conf == "Sem data":
+                                            df_sis = df_sis[df_sis["_dt"].isna()].copy()
+                                        else:
+                                            df_sis = df_sis[
+                                                df_sis["_dt"].dt.strftime("%m/%Y") == mes_conf
+                                            ].copy()
+
+                                    df_sis["_aluna_norm"] = [
+                                        resolver_nome_aluna_row(r.to_dict(), mapa_id_aluna)
+                                        for _, r in df_sis.iterrows()
+                                    ]
+                                    if busca_aluna_conf:
+                                        df_sis = df_sis[
+                                            df_sis["_aluna_norm"]
+                                            .str.lower()
+                                            .str.contains(busca_aluna_conf, regex=False)
+                                        ].copy()
+
+                                    df_sis["_val_abs"] = pd.to_numeric(
+                                        df_sis.get("valor"), errors="coerce"
+                                    ).fillna(0.0).abs()
+                                    df_sis["_tipo"] = (
+                                        df_sis.get("tipo", pd.Series("", index=df_sis.index))
+                                        .fillna("")
+                                        .astype(str)
+                                        .str.upper()
+                                    )
+                                    df_sis["_titulo_curto"] = [
+                                        montar_titulo_lancamento(r.to_dict(), mapa_id_aluna)
+                                        for _, r in df_sis.iterrows()
+                                    ]
+
+                                    df_conc_final = conciliar_extrato(
+                                        df_sistema=df_sis,
+                                        df_extrato_norm=df_ext_norm,
+                                        janela_dias=janela_dias,
+                                        tol_valor=tol_valor,
+                                    )
+
+                                    qtd_ok = int((df_conc_final["status"] == "CONCILIADO").sum())
+                                    qtd_sis = int((df_conc_final["status"] == "SO_NO_SISTEMA").sum())
+                                    qtd_ext = int((df_conc_final["status"] == "SO_NO_EXTRATO").sum())
+
+                                    k1, k2, k3 = st.columns(3)
+                                    k1.metric("Conciliados", qtd_ok)
+                                    k2.metric("Só no sistema", qtd_sis)
+                                    k3.metric("Só no extrato", qtd_ext)
+
+                                    filtro_conc = st.selectbox(
+                                        "Mostrar",
+                                        ["Todos", "SO_NO_SISTEMA", "SO_NO_EXTRATO", "CONCILIADO"],
+                                        key="filtro_conc_status",
+                                    )
+                                    df_conc_view = (
+                                        df_conc_final
+                                        if filtro_conc == "Todos"
+                                        else df_conc_final[df_conc_final["status"] == filtro_conc]
+                                    )
+                                    st.dataframe(
+                                        formatar_df_br(df_conc_view),
+                                        use_container_width=True,
+                                        hide_index=True,
+                                    )
 
             with tab2:
                 df_tab2 = df_lancamentos.copy()
