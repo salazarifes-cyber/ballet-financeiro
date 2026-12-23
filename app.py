@@ -39,7 +39,7 @@ except Exception:
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
-SESSION_TTL_SECONDS = 60 * 60 * 24
+SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
 CATEGORIA_TRANSF_SISBANK = "TRANSFERENCIA_SISBANK"
 COLUNAS_OCULTAS_TELA = {
@@ -49,6 +49,7 @@ COLUNAS_OCULTAS_TELA = {
     "aluna_nome_outros",
     "categoria_nome_outros",
 }
+COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
 PALETA_PIZZA = [
     "#ff7f50",
@@ -113,6 +114,21 @@ st.set_page_config(
     layout="wide",
 )
 
+st.markdown(
+    """
+    <style>
+    .block-container { padding-top: 1.3rem; padding-bottom: 2.2rem; }
+    [data-testid="stMetric"] {
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 12px;
+        padding: 12px 16px;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 
 def validar_senha_regra(senha: str) -> tuple[bool, str]:
     s = senha or ""
@@ -121,7 +137,7 @@ def validar_senha_regra(senha: str) -> tuple[bool, str]:
     if not re.search(r"\d", s):
         return False, "A palavra-passe precisa de conter números."
     if not re.search(r"[^\d\s]", s):
-        return False, "A palavra-passe precisa de conter pelo menos um carácter não numérico."
+        return False, "A palavra-passe precisa de conter pelo menos um carácter não numérico (ex.: letra ou símbolo)."
     if not SENHA_REGEX.match(s):
         return False, "A palavra-passe não pode conter espaços."
     return True, ""
@@ -294,6 +310,7 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
     renderizar_cabecalho_marca()
     st.subheader("Alteração de palavra-passe obrigatória (primeiro acesso)")
     st.warning("Entrou com a palavra-passe inicial. Defina uma nova palavra-passe para liberar o sistema.")
+    st.caption("Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 carácter não numérico (sem espaços).")
     with st.form("form_trocar_senha_primeiro_acesso"):
         nova_senha = st.text_input("Nova palavra-passe", type="password")
         confirmar_senha = st.text_input("Confirmar nova palavra-passe", type="password")
@@ -317,18 +334,21 @@ def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
                 salvar_sessao_persistente({"access_token": session_upd.access_token, "refresh_token": session_upd.refresh_token})
             try:
                 sb.table("solicitacoes_acesso").update({"precisa_trocar_senha": False}).eq("email", email_usuario.lower()).execute()
-            except Exception:
-                pass
+            except Exception as exc_tbl:
+                st.warning(f"Palavra-passe atualizada no Auth, mas não foi possível atualizar solicitacoes_acesso: {exc_tbl}")
             st.session_state["precisa_trocar_senha"] = False
             st.success("Palavra-passe atualizada com sucesso!")
             st.rerun()
         except Exception as exc:
-            st.error(f"Falha ao atualizar palavra-passe: {exc}")
+            st.error(f"Falha ao atualizar palavra-passe no Supabase Auth: {exc}.")
 
 
 def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> str:
     assunto = urllib.parse.quote(f"[Financeiro Ballet] Pedido de acesso — {email_solicitante}")
-    corpo = urllib.parse.quote(f"Nome: {nome}\nE-mail: {email_solicitante}\nMotivo: {motivo or 'Não informado'}")
+    corpo = urllib.parse.quote(
+        f"Olá,\n\nFoi solicitada aprovação de acesso ao Controle Financeiro — Ballet - Pollydiana Salazar.\n"
+        f"Nome: {nome}\nE-mail: {email_solicitante}\nMotivo/Função: {motivo or 'Não informado'}"
+    )
     return f"mailto:{ADMIN_EMAIL}?subject={assunto}&body={corpo}"
 
 
@@ -336,41 +356,49 @@ def tela_login() -> None:
     renderizar_cabecalho_marca()
     tab_login, tab_solicitar = st.tabs(["Entrar", "Solicitar acesso"])
     with tab_login:
+        st.subheader("Acesso de Operadores")
         with st.form("form_login_supabase"):
-            email = st.text_input("E-mail")
+            email = st.text_input("E-mail", placeholder="operador@escoladebale.com.br")
             senha = st.text_input("Palavra-passe", type="password")
             entrar = st.form_submit_button("Entrar", type="primary")
         if entrar:
+            if not email.strip() or not senha:
+                st.warning("Informe o e-mail e a palavra-passe.")
+                return
             ok, msg = fazer_login(email, senha)
             if ok:
                 st.rerun()
             else:
                 st.error(msg)
     with tab_solicitar:
+        st.subheader("Pedido de registo / aprovação")
         with st.form("form_solicitar_acesso"):
             nome = st.text_input("Nome completo")
             email_sol = st.text_input("E-mail para acesso")
             motivo = st.text_area("Função / observação (opcional)")
             enviar = st.form_submit_button("Enviar pedido de aprovação", type="primary")
         if enviar:
+            nome_clean = nome.strip()
+            email_clean = email_sol.strip().lower()
+            motivo_clean = motivo.strip()
+            if not nome_clean or "@" not in email_clean:
+                st.warning("Preencha o nome e um e-mail válido.")
+                return
             try:
                 sb = get_supabase_anon()
                 sb.table("solicitacoes_acesso").insert(
                     {
-                        "nome": nome.strip(),
-                        "email": email_sol.strip().lower(),
-                        "motivo": motivo.strip() or None,
+                        "nome": nome_clean,
+                        "email": email_clean,
+                        "motivo": motivo_clean or None,
                         "status": "PENDENTE",
                         "precisa_trocar_senha": True,
                     }
                 ).execute()
                 st.success("Pedido registado como PENDENTE.")
-                st.link_button(
-                    f"Notificar {ADMIN_EMAIL}",
-                    montar_mailto_aprovacao(nome.strip(), email_sol.strip().lower(), motivo.strip()),
-                )
+                st.link_button(f"Notificar {ADMIN_EMAIL} por e-mail", montar_mailto_aprovacao(nome_clean, email_clean, motivo_clean))
             except Exception as exc:
-                st.error(f"Falha ao registar pedido: {exc}")
+                st.error(f"Não foi possível registar o pedido: {exc}")
 
 
 def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataFrame:
@@ -390,6 +418,13 @@ def carregar_tabela(sb: Client, tabela: str, opcional: bool = False) -> pd.DataF
         if opcional:
             return pd.DataFrame()
         raise
+
+
+def normalizar_nome_chave(valor: object) -> str:
+    txt = str(valor or "").strip().lower()
+    txt = unicodedata.normalize("NFKD", txt)
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    return re.sub(r"\s+", " ", txt)
 
 
 def _remover_acentos_lower(texto: str) -> str:
@@ -430,6 +465,32 @@ def formatar_moeda(valor: float) -> str:
     return f"R$ {float(valor or 0.0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
+def parse_moeda_digitada(valor: object) -> float:
+    if valor is None:
+        return 0.0
+    if isinstance(valor, (int, float)) and not isinstance(valor, bool):
+        return 0.0 if np.isnan(valor) else float(valor)
+    txt = str(valor).replace("R$", "").replace("\u00a0", "").strip()
+    if not txt:
+        return 0.0
+    txt = re.sub(r"[^\d,.-]", "", txt)
+    if not txt:
+        return 0.0
+    if "," in txt and "." in txt:
+        txt = txt.replace(".", "").replace(",", ".")
+    elif "," in txt:
+        txt = txt.replace(",", ".")
+    elif re.fullmatch(r"-?\d+\.\d{1,2}", txt):
+        pass
+    elif "." in txt:
+        txt = txt.replace(".", "")
+    try:
+        num = float(txt)
+        return 0.0 if np.isnan(num) else float(num)
+    except ValueError:
+        return 0.0
+
+
 def parse_valor_br(serie: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(serie):
         return pd.to_numeric(serie, errors="coerce").fillna(0.0)
@@ -438,18 +499,22 @@ def parse_valor_br(serie: pd.Series) -> pd.Series:
     )
     ambos = limpo.str.contains(",", regex=False) & limpo.str.contains(".", regex=False)
     res = pd.Series(0.0, index=serie.index)
-    if ambos.any():
-        idx = limpo[ambos].index
-        s_a = limpo.loc[idx].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
-        res.loc[idx] = pd.to_numeric(s_a, errors="coerce").fillna(0.0)
-    if (~ambos).any():
-        idx = limpo[~ambos].index
-        s_r = limpo.loc[idx].str.replace(",", ".", regex=False)
-        res.loc[idx] = pd.to_numeric(s_r, errors="coerce").fillna(0.0)
+    idx_ambos = limpo[ambos].index
+    if len(idx_ambos) > 0:
+        s_a = limpo.loc[idx_ambos].str.replace(".", "", regex=False).str.replace(",", ".", regex=False)
+        res.loc[idx_ambos] = pd.to_numeric(s_a, errors="coerce").fillna(0.0)
+    idx_rest = limpo[~ambos].index
+    if len(idx_rest) > 0:
+        s_r = limpo.loc[idx_rest].str.replace(",", ".", regex=False)
+        res.loc[idx_rest] = pd.to_numeric(s_r, errors="coerce").fillna(0.0)
     return res
 
 
-def formatar_df_br(df: pd.DataFrame, ocultar_colunas: set[str] | None = None, formatar_moeda_cols: bool = True) -> pd.DataFrame:
+def formatar_df_br(
+    df: pd.DataFrame,
+    ocultar_colunas: set[str] | None = None,
+    formatar_moeda_cols: bool = True,
+) -> pd.DataFrame:
     if df.empty:
         return df
     out = df.copy()
@@ -459,27 +524,32 @@ def formatar_df_br(df: pd.DataFrame, ocultar_colunas: set[str] | None = None, fo
         col_low = col.lower()
         if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
             parsed = pd.to_datetime(out[col], errors="coerce")
-            if parsed.notna().any():
-                out.loc[parsed.notna(), col] = parsed.loc[parsed.notna()].dt.strftime("%d/%m/%Y %H:%M:%S")
+            mask = parsed.notna()
+            if mask.any():
+                out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
         elif "data" in col_low:
             parsed = parse_datas_seguro(out[col])
-            if parsed.notna().any():
-                out.loc[parsed.notna(), col] = parsed.loc[parsed.notna()].dt.strftime("%d/%m/%Y")
+            mask = parsed.notna()
+            if mask.any():
+                out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
         elif formatar_moeda_cols and (
             col_low == "valor"
             or col_low.startswith(("valor_", "ent_", "sai_", "dif_", "transf_", "saldo_", "total_"))
             or col in {"Entradas", "Saídas", "Diferença (Saldo do Dia)", "Saldo Acumulado"}
         ):
             nums = pd.to_numeric(out[col], errors="coerce")
-            if nums.notna().any():
+            mask = nums.notna()
+            if mask.any():
                 out[col] = out[col].astype(object)
-                out.loc[nums.notna(), col] = nums.loc[nums.notna()].map(formatar_moeda)
+                out.loc[mask, col] = nums.loc[mask].map(formatar_moeda)
     if ocultar_colunas:
-        out = out.drop(columns=[c for c in out.columns if c in ocultar_colunas], errors="ignore")
+        cols_drop = [c for c in out.columns if c in ocultar_colunas]
+        if cols_drop:
+            out = out.drop(columns=cols_drop)
     return out
 
 
-def renderizar_tabela_lancamentos(df: pd.DataFrame, ocultar_extra: set[str] | None = None) -> None:
+def renderizar_tabela_lancamentos(df: pd.DataFrame, eh_admin: bool, ocultar_extra: set[str] | None = None) -> None:
     ocultar = set(COLUNAS_OCULTAS_TELA) | (ocultar_extra or set())
     df_fmt = formatar_df_br(df, ocultar_colunas=ocultar)
     if df_fmt.empty or "conferencia" not in df_fmt.columns:
@@ -507,19 +577,18 @@ def registrar_auditoria(
     usuario: str,
     resumo_alteracoes: str,
 ) -> None:
+    payload = {
+        "lancamento_id": lancamento_id,
+        "titulo_snapshot": titulo_snapshot,
+        "acao": acao,
+        "usuario": usuario.strip() or "Não identificado",
+        "resumo_alteracoes": resumo_alteracoes,
+        "alterado_em": datetime.now(timezone.utc).isoformat(),
+    }
     try:
-        sb.table("lancamentos_auditoria").insert(
-            {
-                "lancamento_id": lancamento_id,
-                "titulo_snapshot": titulo_snapshot,
-                "acao": acao,
-                "usuario": usuario.strip() or "Não identificado",
-                "resumo_alteracoes": resumo_alteracoes,
-                "alterado_em": datetime.now(timezone.utc).isoformat(),
-            }
-        ).execute()
-    except Exception:
-        pass
+        sb.table("lancamentos_auditoria").insert(payload).execute()
+    except Exception as exc:
+        st.warning(f"Operação concluída, mas não foi possível gravar o histórico: {exc}")
 
 
 def inserir_transferencia_manual_admin(
@@ -533,7 +602,7 @@ def inserir_transferencia_manual_admin(
 ) -> tuple[bool, str, int | None]:
     tipo_norm = str(tipo_perna or "").upper().strip()
     if tipo_norm not in ("ENTRADA", "SAIDA"):
-        return False, "Tipo inválido.", None
+        return False, "Tipo de transferência inválido.", None
     val_limpo = round(float(valor_perna or 0.0), 2)
     if val_limpo <= 0:
         return False, "Informe um valor maior que R$ 0,00.", None
@@ -554,13 +623,22 @@ def inserir_transferencia_manual_admin(
         if lancamento_id_alvo is not None:
             resp = sb.table("lancamentos").update(payload).eq("id", int(lancamento_id_alvo)).execute()
             if not resp.data:
-                return False, "Não atualizado.", None
-            registrar_auditoria(sb, int(lancamento_id_alvo), f"Transf. {tipo_norm} #{lancamento_id_alvo}", "EDITAR", usuario, desc_final)
-            return True, f"Transferência #{lancamento_id_alvo} atualizada.", int(lancamento_id_alvo)
-        resp = sb.table("lancamentos").insert(payload).execute()
-        alvo_id = int(resp.data[0]["id"]) if resp.data else 0
-        registrar_auditoria(sb, alvo_id or None, f"Transf. {tipo_norm} #{alvo_id}", "CRIAR", usuario, desc_final)
-        return True, f"Transferência {tipo_norm} ({dt_br}) lançada: {formatar_moeda(val_limpo)}.", alvo_id
+                return False, f"Transferência #{lancamento_id_alvo} não atualizada.", None
+            alvo_id = int(lancamento_id_alvo)
+            acao_txt = "Atualizada"
+        else:
+            resp = sb.table("lancamentos").insert(payload).execute()
+            alvo_id = int(resp.data[0]["id"]) if resp.data else 0
+            acao_txt = "Lançada"
+        registrar_auditoria(
+            sb,
+            alvo_id or None,
+            f"Transf. {tipo_norm} #{alvo_id} — {dt_br}",
+            "EDITAR" if lancamento_id_alvo is not None else "CRIAR",
+            usuario,
+            f"{acao_txt} {tipo_norm}: {formatar_moeda(val_limpo)} | {desc_final}",
+        )
+        return True, f"Transferência {tipo_norm} ({dt_br}) {acao_txt.lower()}: {formatar_moeda(val_limpo)}.", alvo_id
     except Exception as exc:
         return False, f"Falha ao gravar transferência: {exc}", None
 
@@ -771,7 +849,7 @@ def renderizar_bloco_relatorios_exportacao(
     with col_info:
         st.caption(
             f"Recorte base: {rotulo_periodo} • Mês selecionado: **{mes_sel}**. "
-            "As secções entradas_diarias, saidas e fluxo_caixa ficam sempre ativas."
+            "As seções entradas_diarias, saidas e fluxo_caixa ficam sempre ativas."
         )
 
     res = construir_resumos_fluxo(df_lancamentos)
@@ -1272,29 +1350,44 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     with c_g1:
         if not df_op.empty and df_op["_dt"].notna().any():
             tmp = df_op.dropna(subset=["_dt"]).copy()
-            tmp["mes"] = tmp["_dt"].dt.strftime("%m/%Y")
-            piv = tmp.pivot_table(index="mes", columns="_tipo", values="_val", aggfunc="sum", fill_value=0.0)
-            fig, ax = plt.subplots(figsize=(6, 3))
+            tmp["Mês"] = tmp["_dt"].dt.strftime("%m/%Y")
+            tmp["Tipo"] = tmp["_tipo"]
+            piv = tmp.pivot_table(index="Mês", columns="Tipo", values="_val", aggfunc="sum", fill_value=0.0)
+            fig, ax = plt.subplots(figsize=(6.4, 3.4))
             piv.plot(kind="bar", ax=ax)
             ax.set_title("Entradas vs. Saídas por mês")
+            ax.set_xlabel("Mês")
             plt.tight_layout()
-            st.pyplot(fig)
+            st.pyplot(fig, use_container_width=True)
             plt.close(fig)
     with c_g2:
         if not df_op.empty and "categoria" in df_op.columns:
             cat_tot = df_op[df_op["_tipo"] == "SAIDA"].groupby("categoria")["_val"].sum().sort_values(ascending=False).head(7)
             if not cat_tot.empty:
-                fig, ax = plt.subplots(figsize=(6, 3))
-                ax.pie(cat_tot.values, labels=cat_tot.index, autopct="%1.0f%%", colors=PALETA_PIZZA[: len(cat_tot)])
+                fig, ax = plt.subplots(figsize=(6.8, 3.6))
+                ax.pie(
+                    cat_tot.values,
+                    labels=cat_tot.index,
+                    autopct="%1.0f%%",
+                    labeldistance=1.15,
+                    colors=PALETA_PIZZA[: len(cat_tot)],
+                )
                 ax.set_title("Top categorias de saída")
-                plt.tight_layout()
-                st.pyplot(fig)
+                fig.subplots_adjust(left=0.08, right=0.92, top=0.88, bottom=0.12)
+                st.pyplot(fig, use_container_width=True)
                 plt.close(fig)
 
     renderizar_bloco_relatorios_exportacao(df_base, rotulo_periodo="Todo o período", prefixo_key="resumo_rel")
 
 
-def renderizar_pagina_lancamentos(sb: Client, df_lancamentos: pd.DataFrame, df_alunas: pd.DataFrame, df_categorias: pd.DataFrame, usuario_atual: str, eh_admin: bool) -> None:
+def renderizar_pagina_lancamentos(
+    sb: Client,
+    df_lancamentos: pd.DataFrame,
+    df_alunas: pd.DataFrame,
+    df_categorias: pd.DataFrame,
+    usuario_atual: str,
+    eh_admin: bool,
+) -> None:
     st.subheader("Lançamentos")
     lista_alunas = sorted(df_alunas["nome"].dropna().astype(str).unique().tolist()) if (not df_alunas.empty and "nome" in df_alunas.columns) else []
     lista_cats = sorted(df_categorias["nome"].dropna().astype(str).unique().tolist()) if (not df_categorias.empty and "nome" in df_categorias.columns) else []
@@ -1327,7 +1420,7 @@ def renderizar_pagina_lancamentos(sb: Client, df_lancamentos: pd.DataFrame, df_a
             st.success("Lançamento guardado.")
             st.rerun()
 
-    renderizar_tabela_lancamentos(df_lancamentos)
+    renderizar_tabela_lancamentos(df_lancamentos, eh_admin=eh_admin)
 
     if not df_lancamentos.empty and "id" in df_lancamentos.columns:
         ids = df_lancamentos["id"].dropna().astype(int).tolist()
@@ -1486,7 +1579,9 @@ def main() -> None:
             renderizar_pagina_categorias(sb, df_categorias, usuario_atual)
         elif pagina == "Conferência":
             st.subheader("Conferência, Conciliação SisBank e Exportação")
-            modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(df_lancamentos, col_data="data", prefixo_key="conf")
+            modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(
+                df_lancamentos, col_data="data", prefixo_key="conf"
+            )
             tol_valor = float(st.number_input("Tolerância de valor (R$)", min_value=0.0, max_value=5.0, value=0.01, step=0.01))
             modo_comp = st.radio(
                 "Modo de comparação",
@@ -1497,9 +1592,21 @@ def main() -> None:
             if modo_comp == "Relatório A × Relatório B (2 uploads)":
                 comparar_dois_relatorios_ui(modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int, tol_valor=tol_valor)
             else:
-                arquivo_ext = st.file_uploader("Relatório PDF ou Extrato / Folha para comparar", type=["pdf", "csv", "xlsx", "xls"], key="upload_extrato_sisbank")
+                arquivo_ext = st.file_uploader(
+                    "Relatório PDF ou Extrato / Folha para comparar",
+                    type=["pdf", "csv", "xlsx", "xls"],
+                    key="upload_extrato_sisbank",
+                )
                 if arquivo_ext is not None:
-                    df_arq = filtrar_df_por_periodo_conf(_resumo_diario_de_arquivo(arquivo_ext), "data_dt", modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int)
+                    df_arq = filtrar_df_por_periodo_conf(
+                        _resumo_diario_de_arquivo(arquivo_ext),
+                        "data_dt",
+                        modo_p,
+                        dt_ini_ts,
+                        dt_fim_ts,
+                        mes_ano_str,
+                        ano_ref_int,
+                    )
                     df_sis = df_lancamentos.copy()
                     if not df_sis.empty:
                         df_sis["data_dt"] = parse_datas_seguro(df_sis.get("data", pd.Series("", index=df_sis.index)))
@@ -1513,7 +1620,11 @@ def main() -> None:
                         df_sis_d = pd.DataFrame({"ent_sis": ent_sis, "sai_sis": sai_sis}).fillna(0.0).reset_index()
                     else:
                         df_sis_d = pd.DataFrame(columns=["data_dt", "ent_sis", "sai_sis"])
-                    m = pd.merge(df_arq.rename(columns={"ent": "ent_arq", "sai": "sai_arq"}), df_sis_d, on="data_dt", how="outer").fillna(0.0).sort_values("data_dt")
+                    m = (
+                        pd.merge(df_arq.rename(columns={"ent": "ent_arq", "sai": "sai_arq"}), df_sis_d, on="data_dt", how="outer")
+                        .fillna(0.0)
+                        .sort_values("data_dt")
+                    )
                     if not m.empty:
                         m["dif_ent"] = m["ent_sis"] - m["ent_arq"]
                         m["dif_sai"] = m["sai_sis"] - m["sai_arq"]
