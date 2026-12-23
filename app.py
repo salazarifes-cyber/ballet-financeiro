@@ -1257,12 +1257,16 @@ def comparar_dois_relatorios_ui(
             st.caption(f"Meses encontrados — A: {', '.join(meses_a) or 'nenhum'} | B: {', '.join(meses_b) or 'nenhum'}.")
         return pd.DataFrame()
 
-    m = pd.merge(
-        df_a.rename(columns={"ent": "ent_a", "sai": "sai_a"}),
-        df_b.rename(columns={"ent": "ent_b", "sai": "sai_b"}),
-        on="data_dt",
-        how="outer",
-    ).fillna(0.0).sort_values("data_dt")
+    m = (
+        pd.merge(
+            df_a.rename(columns={"ent": "ent_a", "sai": "sai_a"}),
+            df_b.rename(columns={"ent": "ent_b", "sai": "sai_b"}),
+            on="data_dt",
+            how="outer",
+        )
+        .fillna(0.0)
+        .sort_values("data_dt")
+    )
     m["dif_ent"] = m["ent_a"] - m["ent_b"]
     m["dif_sai"] = m["sai_a"] - m["sai_b"]
     m["dif_liq"] = (m["ent_a"] - m["sai_a"]) - (m["ent_b"] - m["sai_b"])
@@ -1283,7 +1287,7 @@ def comparar_dois_relatorios_ui(
 
 
 # ---------------------------------------------------------------------------
-# Páginas completas (Resumo com gráficos originais, CRUD, Alunas, Categorias)
+# Páginas completas (Resumo, Lançamentos, Alunas, Categorias, Admin)
 # ---------------------------------------------------------------------------
 
 def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFrame, df_categorias: pd.DataFrame) -> None:
@@ -1439,68 +1443,193 @@ def renderizar_pagina_lancamentos(
     eh_admin: bool,
 ) -> None:
     st.subheader("Lançamentos")
-    lista_alunas = sorted(df_alunas["nome"].dropna().astype(str).unique().tolist()) if (not df_alunas.empty and "nome" in df_alunas.columns) else []
-    lista_cats = sorted(df_categorias["nome"].dropna().astype(str).unique().tolist()) if (not df_categorias.empty and "nome" in df_categorias.columns) else []
 
-    with st.expander("Novo lançamento", expanded=False):
-        with st.form("form_novo_lancamento"):
-            c1, c2, c3 = st.columns(3)
-            dt_l = c1.date_input("Data", value=date.today(), format="DD/MM/YYYY")
-            tipo_l = c2.selectbox("Tipo", ["ENTRADA", "SAIDA"])
-            valor_l = c3.number_input("Valor (R$)", min_value=0.0, step=10.0, format="%.2f")
-            c4, c5 = st.columns(2)
-            aluna_l = c4.selectbox("Aluna / Referência", [""] + lista_alunas + ["Outro"])
-            cat_l = c5.selectbox("Categoria", [""] + lista_cats)
-            desc_l = st.text_input("Descrição")
-            conf_l = st.selectbox("Conferência", OPCOES_CONFERENCIA, index=0)
-            ok_form = st.form_submit_button("Guardar lançamento", type="primary")
-        if ok_form:
+    lista_alunas = (
+        sorted(df_alunas["nome"].dropna().astype(str).unique().tolist())
+        if (not df_alunas.empty and "nome" in df_alunas.columns)
+        else []
+    )
+    lista_cats = (
+        sorted(df_categorias["nome"].dropna().astype(str).unique().tolist())
+        if (not df_categorias.empty and "nome" in df_categorias.columns)
+        else []
+    )
+
+    modo_key = "lanc_modo_aba"
+    if modo_key not in st.session_state:
+        st.session_state[modo_key] = "novo"
+
+    b1, b2, b3 = st.columns(3)
+    if b1.button(
+        "+ Novo lançamento",
+        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
+        use_container_width=True,
+        key="btn_modo_novo_lanc",
+    ):
+        st.session_state[modo_key] = "novo"
+    if b2.button(
+        "Editar / Excluir por ID",
+        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
+        use_container_width=True,
+        key="btn_modo_editar_lanc",
+    ):
+        st.session_state[modo_key] = "editar"
+    if b3.button(
+        "Histórico de modificações",
+        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
+        use_container_width=True,
+        key="btn_modo_hist_lanc",
+    ):
+        st.session_state[modo_key] = "historico"
+
+    modo_atual = st.session_state[modo_key]
+
+    if modo_atual == "novo":
+        st.markdown("### Novo lançamento")
+        if "lanc_tipo_btn" not in st.session_state:
+            st.session_state["lanc_tipo_btn"] = "ENTRADA"
+
+        aluna_sel = st.selectbox(
+            "Nome / Aluna",
+            options=[""] + lista_alunas + ["Outro"],
+            index=0,
+            placeholder="Digite para pesquisar ou selecione...",
+            key="lanc_aluna_sel",
+        )
+        cat_sel = st.selectbox(
+            "Categoria",
+            options=[""] + lista_cats,
+            index=0,
+            placeholder="Digite para pesquisar ou selecione...",
+            key="lanc_cat_sel",
+        )
+
+        st.caption("Tipo")
+        t1, t2 = st.columns(2)
+        if t1.button(
+            "✓ ENTRADA" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "ENTRADA",
+            type="primary" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "secondary",
+            use_container_width=True,
+            key="btn_tipo_entrada",
+        ):
+            st.session_state["lanc_tipo_btn"] = "ENTRADA"
+            st.rerun()
+        if t2.button(
+            "✓ SAÍDA" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "SAÍDA",
+            type="primary" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "secondary",
+            use_container_width=True,
+            key="btn_tipo_saida",
+        ):
+            st.session_state["lanc_tipo_btn"] = "SAIDA"
+            st.rerun()
+
+        tipo_l = st.session_state["lanc_tipo_btn"]
+        st.success(f"Selecionado: {'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'}")
+
+        with st.form("form_novo_lancamento_layout"):
+            o1, o2 = st.columns(2)
+            origem_l = o1.selectbox("Origem", ["MANUAL", "SISBANK", "OUTRA"], index=0)
+            forma_l = o2.selectbox("Forma de pagamento", ["PIX", "DINHEIRO", "CARTÃO", "TRANSFERÊNCIA", "BOLETO"], index=0)
+            desc_l = st.text_input("Descrição", placeholder="")
+            valor_l = st.number_input("Valor (R$)", min_value=0.0, value=0.0, step=10.0, format="%.2f")
+            dt_l = st.date_input("Data", value=date.today(), format="DD/MM/YYYY")
+            guardar = st.form_submit_button("Guardar lançamento", type="primary")
+
+        if guardar:
+            if valor_l <= 0:
+                st.warning("Informe um valor maior que R$ 0,00.")
+                return
             payload = {
                 "data": dt_l.strftime("%Y-%m-%d"),
                 "tipo": tipo_l,
-                "valor": float(valor_l),
-                "aluna": aluna_l or None,
-                "categoria": cat_l or None,
+                "origem": origem_l,
+                "forma_pagamento": forma_l,
+                "aluna": aluna_sel or None,
+                "categoria": cat_sel or None,
                 "descricao": desc_l.strip() or None,
-                "conferencia": conf_l,
+                "valor": float(valor_l),
+                "conferencia": "LANÇADO",
             }
             resp = sb.table("lancamentos").insert(payload).execute()
             novo_id = int(resp.data[0]["id"]) if resp.data else None
-            registrar_auditoria(sb, novo_id, f"{tipo_l} {formatar_moeda(valor_l)}", "CRIAR", usuario_atual, desc_l or tipo_l)
+            registrar_auditoria(
+                sb,
+                novo_id,
+                f"{tipo_l} {formatar_moeda(valor_l)} — {aluna_sel or cat_sel or 'Sem ref.'}",
+                "CRIAR",
+                usuario_atual,
+                f"{origem_l}/{forma_l} | {desc_l.strip() or '-'}",
+            )
             st.success("Lançamento guardado.")
             st.rerun()
 
-    renderizar_tabela_lancamentos(df_lancamentos)
+    elif modo_atual == "editar":
+        st.markdown("### Editar / Excluir por ID")
+        renderizar_tabela_lancamentos(df_lancamentos)
+        if not df_lancamentos.empty and "id" in df_lancamentos.columns:
+            ids = df_lancamentos["id"].dropna().astype(int).tolist()
+            id_sel = st.selectbox("ID do lançamento", ids, key="sel_id_lanc_edit")
+            row_sel = df_lancamentos[df_lancamentos["id"] == id_sel].iloc[0]
 
-    if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-        ids = df_lancamentos["id"].dropna().astype(int).tolist()
-        st.markdown("#### Editar / Conferir / Excluir lançamento")
-        id_sel = st.selectbox("ID do lançamento", ids, key="sel_id_lanc")
-        row_sel = df_lancamentos[df_lancamentos["id"] == id_sel].iloc[0]
+            with st.form("form_editar_lancamento_layout"):
+                c1, c2, c3 = st.columns(3)
+                valor_e = c1.number_input(
+                    "Valor (R$)",
+                    value=float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0),
+                    step=10.0,
+                    format="%.2f",
+                )
+                conf_atual = str(row_sel.get("conferencia") or "LANÇADO").upper()
+                conf_e = c2.selectbox(
+                    "Conferência",
+                    OPCOES_CONFERENCIA,
+                    index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0,
+                )
+                desc_e = c3.text_input("Descrição", value=str(row_sel.get("descricao") or ""))
+                erro_e = (
+                    st.text_input("Descrição do erro (se ERRO)", value=str(row_sel.get("descricao_erro") or ""))
+                    if eh_admin
+                    else str(row_sel.get("descricao_erro") or "")
+                )
+                b_upd, b_del = st.columns(2)
+                guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
+                excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
 
-        with st.form("form_editar_lancamento"):
-            c1, c2, c3 = st.columns(3)
-            valor_e = c1.number_input("Valor (R$)", value=float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0), step=10.0, format="%.2f")
-            conf_atual = str(row_sel.get("conferencia") or "LANÇADO").upper()
-            conf_e = c2.selectbox("Conferência", OPCOES_CONFERENCIA, index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0)
-            desc_e = c3.text_input("Descrição", value=str(row_sel.get("descricao") or ""))
-            erro_e = st.text_input("Descrição do erro (se ERRO)", value=str(row_sel.get("descricao_erro") or "")) if eh_admin else str(row_sel.get("descricao_erro") or "")
-            b_upd, b_del = st.columns(2)
-            guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
-            excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
-        if guardar_ed:
-            upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_e.strip() or None}
-            if eh_admin:
-                upd["descricao_erro"] = erro_e.strip() or None
-            sb.table("lancamentos").update(upd).eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Lançamento #{id_sel}", "EDITAR", usuario_atual, f"conf={conf_e}, valor={valor_e}")
-            st.success("Lançamento atualizado.")
-            st.rerun()
-        if excluir_ed:
-            sb.table("lancamentos").delete().eq("id", int(id_sel)).execute()
-            registrar_auditoria(sb, int(id_sel), f"Lançamento #{id_sel}", "EXCLUIR", usuario_atual, "Removido pelo admin")
-            st.success("Lançamento excluído.")
-            st.rerun()
+            if guardar_ed:
+                upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_e.strip() or None}
+                if eh_admin:
+                    upd["descricao_erro"] = erro_e.strip() or None
+                sb.table("lancamentos").update(upd).eq("id", int(id_sel)).execute()
+                registrar_auditoria(
+                    sb,
+                    int(id_sel),
+                    f"Lançamento #{id_sel}",
+                    "EDITAR",
+                    usuario_atual,
+                    f"conf={conf_e}, valor={valor_e}",
+                )
+                st.success("Lançamento atualizado.")
+                st.rerun()
+            if excluir_ed:
+                sb.table("lancamentos").delete().eq("id", int(id_sel)).execute()
+                registrar_auditoria(
+                    sb,
+                    int(id_sel),
+                    f"Lançamento #{id_sel}",
+                    "EXCLUIR",
+                    usuario_atual,
+                    "Removido pelo admin",
+                )
+                st.success("Lançamento excluído.")
+                st.rerun()
+
+    else:
+        st.markdown("### Histórico de modificações")
+        df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
+        if df_aud.empty:
+            st.info("Sem registos de auditoria.")
+        else:
+            st.dataframe(formatar_df_br(df_aud.tail(200)), use_container_width=True, hide_index=True)
 
 
 def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str) -> None:
