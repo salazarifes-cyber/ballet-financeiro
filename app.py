@@ -733,6 +733,8 @@ def sincronizar_transferencias_sisbank_dia(
     transf_entrada: float,
     transf_saida: float,
     usuario: str,
+    gravar_auditoria: bool = True,
+    acao_auditoria: str = "EDITAR",
 ) -> tuple[bool, str]:
     """Atualiza ou cria os lançamentos técnicos de transferência do dia sem duplicar."""
     t_ent = round(float(transf_entrada or 0.0), 2)
@@ -780,14 +782,15 @@ def sincronizar_transferencias_sisbank_dia(
         _upsert_perna("ENTRADA", t_ent, existentes_ent)
         _upsert_perna("SAIDA", t_sai, existentes_sai)
         dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
-        registrar_auditoria(
-            sb=sb,
-            lancamento_id=None,
-            titulo_snapshot=f"Transf. SisBank {dt_br}",
-            acao="SYNC_TRANSF_SISBANK",
-            usuario=usuario,
-            resumo_alteracoes=f"Entrada={formatar_moeda(t_ent)} | Saída={formatar_moeda(t_sai)}",
-        )
+        if gravar_auditoria:
+            registrar_auditoria(
+                sb=sb,
+                lancamento_id=None,
+                titulo_snapshot=f"Transf. SisBank {dt_br}",
+                acao=acao_auditoria,
+                usuario=usuario,
+                resumo_alteracoes=f"Entrada={formatar_moeda(t_ent)} | Saída={formatar_moeda(t_sai)}",
+            )
         return True, f"Transferências do dia {dt_br} sincronizadas (Entrada: {formatar_moeda(t_ent)} | Saída: {formatar_moeda(t_sai)})."
     except Exception as exc:
         return False, f"Falha ao sincronizar transferências do dia: {exc}"
@@ -829,11 +832,22 @@ def sincronizar_transferencias_lote(
             transf_entrada=t_ent,
             transf_saida=t_sai,
             usuario=usuario,
+            gravar_auditoria=False,
         )
         if ok:
             aplicados += 1
         else:
             erros.append(f"{dia_iso}: {msg}")
+
+    if aplicados > 0:
+        registrar_auditoria(
+            sb=sb,
+            lancamento_id=None,
+            titulo_snapshot=f"Lote SisBank ({aplicados} dia(s))",
+            acao="EDITAR",
+            usuario=usuario,
+            resumo_alteracoes=f"Sincronização retroativa em {aplicados} dia(s)",
+        )
 
     return aplicados, erros
 
@@ -2896,9 +2910,9 @@ def main() -> None:
                                                 sb=sb,
                                                 lancamento_id=None,
                                                 titulo_snapshot=rotulo_aluna_exc,
-                                                acao="EXCLUIR_ALUNA",
+                                                acao="EXCLUIR",
                                                 usuario=usuario_atual,
-                                                resumo_alteracoes="Aluna excluída do registo",
+                                                resumo_alteracoes=f"Aluna excluída: {rotulo_aluna_exc}",
                                             )
                                             st.success("Aluna excluída.")
                                             st.cache_data.clear()
@@ -3005,9 +3019,9 @@ def main() -> None:
                                                 sb=sb,
                                                 lancamento_id=None,
                                                 titulo_snapshot=rotulo_cat_exc,
-                                                acao="EXCLUIR_CATEGORIA",
+                                                acao="EXCLUIR",
                                                 usuario=usuario_atual,
-                                                resumo_alteracoes="Categoria excluída do registo",
+                                                resumo_alteracoes=f"Categoria excluída: {rotulo_cat_exc}",
                                             )
                                             st.success("Categoria excluída.")
                                             st.cache_data.clear()
