@@ -8,12 +8,13 @@ import re
 import time
 import unicodedata
 import urllib.parse
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import requests
 import streamlit as st
 from supabase import Client, create_client
 
@@ -50,10 +51,14 @@ COLUNAS_OCULTAS_TELA = {
     "aluna_nome_outros",
     "categoria_nome_outros",
     "ativa",
+    "asaas_customer_id",
+    "gateway_id",
+    "lancamento_id",
 }
 COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
 FORMAS_PAGAMENTO = ["PIX", "DINHEIRO", "CARTÃO", "TRANSFERÊNCIA", "BOLETO", "SISBANK"]
+STATUS_COBRANCA = ["PENDENTE", "PAGO", "VENCIDO", "CANCELADO"]
 PALETA_PIZZA = [
     "#c95b84",
     "#8e4466",
@@ -139,7 +144,7 @@ def renderizar_link_nome_nova_pagina(nome: str, pagina: str = "Lançamentos", **
 
 def renderizar_cabecalho_marca(subtitulo: str | None = None) -> None:
     logo = obter_logo_escola()
-    sub = subtitulo or "Gestão financeira, conciliação SisBank e relatórios da escola"
+    sub = subtitulo or "Gestão financeira, cobranças Asaas, conciliação SisBank e relatórios"
     st.markdown('<div class="ballet-hero">', unsafe_allow_html=True)
     if logo is not None:
         col_logo, col_titulo = st.columns([0.14, 0.86], vertical_alignment="center")
@@ -360,6 +365,10 @@ def limpar_serie_texto_vazio(serie: pd.Series) -> pd.Series:
     return limpa.where(~limpa.isin(VALORES_NULOS_TEXTO), other="")
 
 
+def apenas_digitos(valor: object) -> str:
+    return re.sub(r"\D", "", texto_limpo_ou_vazio(valor))
+
+
 def validar_senha_regra(senha: str) -> tuple[bool, str]:
     s = senha or ""
     if len(s) < 6:
@@ -384,6 +393,15 @@ def get_supabase_config() -> tuple[str, str]:
         st.error("Configure SUPABASE_URL e SUPABASE_KEY em Secrets.")
         st.stop()
     return url, key
+
+
+def get_asaas_config() -> tuple[str, str, bool]:
+    try:
+        api_key = str(st.secrets.get("ASAAS_API_KEY", "") or "").strip()
+        base_url = str(st.secrets.get("ASAAS_BASE_URL", "https://api.asaas.com/v3") or "https://api.asaas.com/v3").strip().rstrip("/")
+    except Exception:
+        return "", "https://api.asaas.com/v3", False
+    return api_key, base_url, bool(api_key)
 
 
 def _get_state_secret() -> bytes:
@@ -745,14 +763,14 @@ def formatar_df_br(
     out = df.copy()
     for col in out.columns:
         col_low = col.lower()
-        if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
+        if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low or "pago_em" in col_low:
             parsed = pd.to_datetime(out[col], errors="coerce")
             out[col] = out[col].astype(object)
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
             out.loc[~mask, col] = ""
-        elif "data" in col_low:
+        elif "data" in col_low or "vencimento" in col_low:
             parsed = parse_datas_seguro(out[col])
             out[col] = out[col].astype(object)
             mask = parsed.notna()
@@ -760,7 +778,7 @@ def formatar_df_br(
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
             out.loc[~mask, col] = limpar_serie_texto_vazio(out[col]).loc[~mask]
         elif formatar_moeda_cols and (
-            col_low == "valor"
+            col_low in {"valor", "valor_mensalidade"}
             or col_low.startswith(("valor_", "ent_", "sai_", "dif_", "transf_", "saldo_", "total_"))
             or col in {"Entradas", "Saídas", "Diferença (Saldo do Dia)", "Saldo Acumulado"}
         ):
@@ -828,15 +846,17 @@ def renderizar_tabela_com_id_link(
             width="small",
         )
     }
+    if "url_boleto" in df_fmt.columns:
+        col_cfg["url_boleto"] = st.column_config.LinkColumn("Boleto / Fatura", display_text="Abrir ↗")
 
     if destacar_conferencia and "conferencia" in df_fmt.columns:
         def _estilo_status(val: object) -> str:
             s = str(val or "").strip().upper()
-            if s == "OK":
+            if s in {"OK", "PAGO"}:
                 return "background-color: #dcfce7; color: #166534; font-weight: 700;"
-            if s == "ERRO":
+            if s in {"ERRO", "VENCIDO"}:
                 return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
-            if s in {"LANÇADO", "LANCADO"}:
+            if s in {"LANÇADO", "LANCADO", "PENDENTE"}:
                 return "background-color: #fce7f3; color: #831843; font-weight: 700;"
             return ""
 
@@ -955,6 +975,206 @@ def processar_confirmacao_pendente(sb: Client, usuario_atual: str) -> None:
         with st.container(border=True):
             st.markdown("### Confirmar ação")
             _renderizar_corpo_confirmacao(sb, acao_cfg, usuario_atual, in_dialog=False)
+
+
+def _asaas_headers(api_key: str) -> dict[str, str]:
+    return {
+        "accept": "application/json",
+        "content-type": "application/json",
+        "access_token": api_key,
+    }
+
+
+def garantir_cliente_asaas(sb: Client, aluna: dict, api_key: str, base_url: str) -> tuple[bool, str]:
+    customer_id = texto_limpo_ou_vazio(aluna.get("asaas_customer_id"))
+    if customer_id:
+        return True, customer_id
+
+    cpf_cnpj = apenas_digitos(aluna.get("responsavel_cpf"))
+    email_resp = texto_limpo_ou_vazio(aluna.get("responsavel_email"))
+    nome_resp = texto_limpo_ou_vazio(aluna.get("responsavel")) or texto_limpo_ou_vazio(aluna.get("nome"))
+    fone_resp = apenas_digitos(aluna.get("responsavel_telefone"))
+
+    if len(cpf_cnpj) not in {11, 14}:
+        return False, "CPF/CNPJ do responsável inválido ou não preenchido no cadastro da aluna."
+    if "@" not in email_resp:
+        return False, "E-mail do responsável não preenchido no cadastro da aluna."
+
+    payload = {
+        "name": nome_resp,
+        "cpfCnpj": cpf_cnpj,
+        "email": email_resp,
+        "externalReference": f"aluna_{aluna['id']}",
+        "notificationDisabled": False,
+    }
+    if fone_resp:
+        payload["mobilePhone"] = fone_resp
+
+    resp = requests.post(f"{base_url}/customers", json=payload, headers=_asaas_headers(api_key), timeout=25)
+    if resp.status_code >= 400:
+        return False, f"Asaas ({resp.status_code}): {resp.text[:300]}"
+    novo_id = str(resp.json().get("id") or "").strip()
+    if not novo_id:
+        return False, "Asaas não retornou ID de cliente."
+
+    sb.table("alunas").update({"asaas_customer_id": novo_id}).eq("id", int(aluna["id"])).execute()
+    return True, novo_id
+
+
+def emitir_cobranca_asaas(
+    sb: Client,
+    aluna: dict,
+    valor: float,
+    vencimento: date,
+    competencia: str,
+    billing_type: str = "BOLETO",
+    descricao_extra: str = "",
+) -> tuple[bool, str]:
+    api_key, base_url, ok_cfg = get_asaas_config()
+    if not ok_cfg:
+        return False, "Configure ASAAS_API_KEY nos Secrets do Streamlit."
+
+    ok_cli, customer_or_err = garantir_cliente_asaas(sb, aluna, api_key, base_url)
+    if not ok_cli:
+        return False, customer_or_err
+
+    aluna_id = int(aluna["id"])
+    aluna_nome = texto_limpo_ou_vazio(aluna.get("nome"))
+    existente = (
+        sb.table("cobrancas")
+        .select("id,status")
+        .eq("aluna_id", aluna_id)
+        .eq("competencia", competencia)
+        .neq("status", "CANCELADO")
+        .limit(1)
+        .execute()
+        .data
+        or []
+    )
+    if existente:
+        return False, f"Já existe cobrança ({existente[0].get('status')}) para {aluna_nome} em {competencia}."
+
+    desc = descricao_extra.strip() or f"Mensalidade Ballet {competencia} — {aluna_nome}"
+    payload_pay = {
+        "customer": customer_or_err,
+        "billingType": billing_type,
+        "value": round(float(valor), 2),
+        "dueDate": vencimento.strftime("%Y-%m-%d"),
+        "description": desc,
+        "externalReference": f"aluna_{aluna_id}_{competencia}",
+    }
+    resp = requests.post(f"{base_url}/payments", json=payload_pay, headers=_asaas_headers(api_key), timeout=25)
+    if resp.status_code >= 400:
+        return False, f"Asaas ({resp.status_code}): {resp.text[:300]}"
+    pay = resp.json()
+    gateway_id = str(pay.get("id") or "")
+
+    linha_digitavel = ""
+    pix_copia_cola = ""
+    if gateway_id and billing_type == "BOLETO":
+        try:
+            r_linha = requests.get(f"{base_url}/payments/{gateway_id}/identificationField", headers=_asaas_headers(api_key), timeout=15)
+            if r_linha.ok:
+                linha_digitavel = str(r_linha.json().get("identificationField") or "")
+        except Exception:
+            pass
+    if gateway_id:
+        try:
+            r_pix = requests.get(f"{base_url}/payments/{gateway_id}/pixQrCode", headers=_asaas_headers(api_key), timeout=15)
+            if r_pix.ok:
+                pix_copia_cola = str(r_pix.json().get("payload") or "")
+        except Exception:
+            pass
+
+    sb.table("cobrancas").insert(
+        {
+            "aluna_id": aluna_id,
+            "aluna_nome": aluna_nome,
+            "competencia": competencia,
+            "vencimento": vencimento.strftime("%Y-%m-%d"),
+            "valor": round(float(valor), 2),
+            "gateway": "ASAAS",
+            "gateway_id": gateway_id or None,
+            "linha_digitavel": linha_digitavel or None,
+            "url_boleto": pay.get("bankSlipUrl") or pay.get("invoiceUrl"),
+            "pix_copia_cola": pix_copia_cola or None,
+            "status": "PENDENTE",
+        }
+    ).execute()
+    return True, f"Cobrança emitida para {aluna_nome} ({gateway_id})."
+
+
+def sincronizar_cobranca_asaas(sb: Client, cobranca: dict, usuario_atual: str) -> tuple[bool, str]:
+    api_key, base_url, ok_cfg = get_asaas_config()
+    if not ok_cfg:
+        return False, "ASAAS_API_KEY não configurada."
+    gateway_id = texto_limpo_ou_vazio(cobranca.get("gateway_id"))
+    if not gateway_id:
+        return False, "Cobrança sem gateway_id."
+
+    resp = requests.get(f"{base_url}/payments/{gateway_id}", headers=_asaas_headers(api_key), timeout=20)
+    if resp.status_code >= 400:
+        return False, f"Asaas ({resp.status_code}): {resp.text[:200]}"
+    pay = resp.json()
+    status_asaas = str(pay.get("status") or "").upper()
+
+    mapa_status = {
+        "RECEIVED": "PAGO",
+        "CONFIRMED": "PAGO",
+        "RECEIVED_IN_CASH": "PAGO",
+        "OVERDUE": "VENCIDO",
+        "REFUNDED": "CANCELADO",
+    }
+    novo_status = mapa_status.get(status_asaas, "PENDENTE")
+    cob_id = int(cobranca["id"])
+    lanc_id = cobranca.get("lancamento_id")
+
+    if novo_status == "PAGO" and not lanc_id:
+        data_pgto = texto_limpo_ou_vazio(pay.get("paymentDate")) or date.today().strftime("%Y-%m-%d")
+        forma = "PIX" if str(pay.get("billingType") or "").upper() == "PIX" else "BOLETO"
+        ins = (
+            sb.table("lancamentos")
+            .insert(
+                {
+                    "data": data_pgto,
+                    "tipo": "ENTRADA",
+                    "origem": "ASAAS",
+                    "forma_pagamento": forma,
+                    "aluna": cobranca.get("aluna_nome"),
+                    "categoria": "MENSALIDADE",
+                    "descricao": f"Baixa Asaas {cobranca.get('competencia')} ({gateway_id})",
+                    "valor": float(pay.get("value") or cobranca.get("valor") or 0),
+                    "conferencia": "OK",
+                }
+            )
+            .execute()
+        )
+        lanc_id = ins.data[0]["id"] if ins.data else None
+        sb.table("cobrancas").update(
+            {
+                "status": "PAGO",
+                "pago_em": datetime.now(timezone.utc).isoformat(),
+                "lancamento_id": lanc_id,
+            }
+        ).eq("id", cob_id).execute()
+        registrar_auditoria(sb, lanc_id, f"Cobrança #{cob_id} — {cobranca.get('aluna_nome')}", "BAIXA_ASAAS", usuario_atual, gateway_id)
+        return True, f"Cobrança #{cob_id} marcada como PAGO e lançada em Entradas."
+
+    sb.table("cobrancas").update({"status": novo_status}).eq("id", cob_id).execute()
+    return True, f"Cobrança #{cob_id} sincronizada: {novo_status}."
+
+
+def cancelar_cobranca_asaas(sb: Client, cobranca: dict, usuario_atual: str) -> tuple[bool, str]:
+    api_key, base_url, ok_cfg = get_asaas_config()
+    gateway_id = texto_limpo_ou_vazio(cobranca.get("gateway_id"))
+    if ok_cfg and gateway_id:
+        resp = requests.delete(f"{base_url}/payments/{gateway_id}", headers=_asaas_headers(api_key), timeout=20)
+        if resp.status_code >= 400 and resp.status_code != 404:
+            return False, f"Asaas ({resp.status_code}): {resp.text[:200]}"
+    cob_id = int(cobranca["id"])
+    sb.table("cobrancas").update({"status": "CANCELADO"}).eq("id", cob_id).execute()
+    registrar_auditoria(sb, None, f"Cobrança #{cob_id} — {cobranca.get('aluna_nome')}", "CANCELAR_COBRANCA", usuario_atual, gateway_id or "-")
+    return True, f"Cobrança #{cob_id} cancelada."
 
 
 def inserir_transferencia_manual_admin(
@@ -2020,7 +2240,7 @@ def renderizar_pagina_lancamentos(
             st.markdown(renderizar_link_nome_nova_pagina(cat_sel, pagina="Inserir categoria", categoria=cat_sel), unsafe_allow_html=True)
 
         o1, o2 = st.columns(2)
-        origem_l = o1.selectbox("Origem", ["MANUAL", "SISBANK", "OUTRA"], index=0, key="lanc_origem_sel")
+        origem_l = o1.selectbox("Origem", ["MANUAL", "SISBANK", "ASAAS", "OUTRA"], index=0, key="lanc_origem_sel")
         forma_l = o2.selectbox("Forma de pagamento", FORMAS_PAGAMENTO, index=0, key="lanc_forma_sel")
         desc_l = st.text_input("Descrição", placeholder="", key="lanc_desc_input")
         valor_l = input_moeda_br("Valor (R$)", key="lanc_valor_moeda_v2", valor_inicial=0.0)
@@ -2228,35 +2448,38 @@ def renderizar_pagina_alunas(
     if st.session_state[modo_key] == "novo":
         st.markdown("### Nova aluna")
         with st.form("form_inserir_aluna"):
-            nome_a = st.text_input("Nome da aluna", placeholder="")
-            resp_a = st.text_input("Responsável (opcional)", placeholder="")
+            c1, c2 = st.columns(2)
+            nome_a = c1.text_input("Nome da aluna", placeholder="")
+            resp_a = c2.text_input("Responsável financeiro", placeholder="")
+            c3, c4, c5 = st.columns(3)
+            cpf_a = c3.text_input("CPF/CNPJ do responsável", placeholder="000.000.000-00")
+            email_a = c4.text_input("E-mail do responsável", placeholder="pais@exemplo.com")
+            fone_a = c5.text_input("WhatsApp / Telefone", placeholder="(27) 99999-9999")
+            c6, c7, c8 = st.columns([1.2, 1.0, 1.0])
+            mens_a = c6.number_input("Mensalidade (R$)", min_value=0.0, step=10.0, value=0.0)
+            dia_a = c7.number_input("Dia vencimento", min_value=1, max_value=28, value=10)
+            ativo_a = c8.checkbox("Boleto automático ativo", value=False)
             ok_a = st.form_submit_button("Adicionar aluna", type="primary")
         if ok_a:
             nome_limpo = texto_limpo_ou_vazio(nome_a)
             if not nome_limpo:
                 st.warning("Informe o nome da aluna.")
                 return
-            payload = {"nome": nome_limpo}
-            if "responsavel" in df_alunas.columns:
-                payload["responsavel"] = texto_limpo_ou_vazio(resp_a) or None
+            payload = {
+                "nome": nome_limpo,
+                "responsavel": texto_limpo_ou_vazio(resp_a) or None,
+                "responsavel_cpf": apenas_digitos(cpf_a) or None,
+                "responsavel_email": texto_limpo_ou_vazio(email_a).lower() or None,
+                "responsavel_telefone": apenas_digitos(fone_a) or None,
+                "valor_mensalidade": float(mens_a),
+                "dia_vencimento": int(dia_a),
+                "boleto_ativo": bool(ativo_a),
+            }
             sb.table("alunas").insert(payload).execute()
-            registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
+            registrar_auditoria(sb, None, nome_limpo, "CRIAR_ALUNA", usuario_atual, f"Mensalidade R$ {mens_a:.2f}, dia {int(dia_a)}")
             st.success("Aluna adicionada.")
             st.rerun()
-        renderizar_tabela_com_id_link(df_alunas, pagina_destino="Inserir aluna", ocultar_colunas={"ativa"}, col_nome_filtro="nome")
-        if not df_alunas.empty and "nome" in df_alunas.columns:
-            links_html = []
-            for _, r in df_alunas.iterrows():
-                nome_r = texto_limpo_ou_vazio(r.get("nome"))
-                if not nome_r:
-                    continue
-                resp_r = texto_limpo_ou_vazio(r.get("responsavel"))
-                chip = renderizar_link_nome_nova_pagina(nome_r, pagina="Lançamentos", aluna=nome_r)
-                if resp_r:
-                    chip += f' <span style="color:#6f5360;font-size:0.82rem;">(Resp.: {renderizar_link_nome_nova_pagina(resp_r, pagina="Lançamentos", aluna=resp_r)})</span>'
-                links_html.append(chip)
-            if links_html:
-                st.markdown(f'<div class="ballet-card"><strong>Abrir ficha/lançamentos em nova página:</strong><br>{" ".join(links_html)}</div>', unsafe_allow_html=True)
+        renderizar_tabela_com_id_link(df_alunas, pagina_destino="Inserir aluna", ocultar_colunas={"ativa", "asaas_customer_id"}, col_nome_filtro="nome")
     else:
         st.markdown("### Editar / Excluir por ID")
         if df_alunas.empty or "id" not in df_alunas.columns:
@@ -2273,18 +2496,33 @@ def renderizar_pagina_alunas(
             df_view = pd.concat([df_alunas[df_alunas["id"] == id_alvo_qp], df_view], ignore_index=True).drop_duplicates(subset=["id"])
             ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f2.selectbox("ID da aluna", ids if ids else [], key="sel_id_aluna_edit")
-        renderizar_tabela_com_id_link(df_view, pagina_destino="Inserir aluna", ocultar_colunas={"ativa"}, col_nome_filtro="nome")
+        renderizar_tabela_com_id_link(df_view, pagina_destino="Inserir aluna", ocultar_colunas={"ativa", "asaas_customer_id"}, col_nome_filtro="nome")
         if not ids or id_sel is None:
             st.info("Nenhuma aluna encontrada.")
             return
         row_sel = df_view[df_view["id"] == id_sel].iloc[0]
         nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
         resp_atual = texto_limpo_ou_vazio(row_sel.get("responsavel"))
-        st.markdown(renderizar_link_nome_nova_pagina(nome_atual, pagina="Lançamentos", aluna=nome_atual), unsafe_allow_html=True)
+        cpf_atual = texto_limpo_ou_vazio(row_sel.get("responsavel_cpf"))
+        email_atual = texto_limpo_ou_vazio(row_sel.get("responsavel_email"))
+        fone_atual = texto_limpo_ou_vazio(row_sel.get("responsavel_telefone"))
+        mens_atual = float(pd.to_numeric(row_sel.get("valor_mensalidade"), errors="coerce") or 0.0)
+        dia_raw = pd.to_numeric(row_sel.get("dia_vencimento"), errors="coerce")
+        dia_atual = int(dia_raw) if pd.notna(dia_raw) and 1 <= int(dia_raw) <= 28 else 10
+        ativo_atual = bool(row_sel.get("boleto_ativo") or False)
 
         with st.form(f"form_editar_aluna_{id_sel}"):
-            nome_e = st.text_input("Nome da aluna", value=nome_atual)
-            resp_e = st.text_input("Responsável (opcional)", value=resp_atual) if "responsavel" in df_view.columns else resp_atual
+            c1, c2 = st.columns(2)
+            nome_e = c1.text_input("Nome da aluna", value=nome_atual)
+            resp_e = c2.text_input("Responsável financeiro", value=resp_atual)
+            c3, c4, c5 = st.columns(3)
+            cpf_e = c3.text_input("CPF/CNPJ do responsável", value=cpf_atual)
+            email_e = c4.text_input("E-mail do responsável", value=email_atual)
+            fone_e = c5.text_input("WhatsApp / Telefone", value=fone_atual)
+            c6, c7, c8 = st.columns([1.2, 1.0, 1.0])
+            mens_e = c6.number_input("Mensalidade (R$)", min_value=0.0, step=10.0, value=mens_atual)
+            dia_e = c7.number_input("Dia vencimento", min_value=1, max_value=28, value=dia_atual)
+            ativo_e = c8.checkbox("Boleto automático ativo", value=ativo_atual)
             b_upd, b_del = st.columns(2)
             guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
             excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
@@ -2294,20 +2532,28 @@ def renderizar_pagina_alunas(
             if not nome_save:
                 st.warning("O nome não pode ficar vazio.")
                 return
-            upd = {"nome": nome_save}
-            detalhes = [f"Nome: {nome_save}"]
-            if "responsavel" in df_view.columns:
-                resp_save = texto_limpo_ou_vazio(resp_e)
-                upd["responsavel"] = resp_save or None
-                detalhes.append(f"Responsável: {resp_save or '(vazio)'}")
+            upd = {
+                "nome": nome_save,
+                "responsavel": texto_limpo_ou_vazio(resp_e) or None,
+                "responsavel_cpf": apenas_digitos(cpf_e) or None,
+                "responsavel_email": texto_limpo_ou_vazio(email_e).lower() or None,
+                "responsavel_telefone": apenas_digitos(fone_e) or None,
+                "valor_mensalidade": float(mens_e),
+                "dia_vencimento": int(dia_e),
+                "boleto_ativo": bool(ativo_e),
+            }
             st.session_state["confirm_acao_pendente"] = {
                 "tabela": "alunas",
                 "id": int(id_sel),
                 "operacao": "ATUALIZAR",
                 "rotulo": f"Aluna #{id_sel} — {nome_save}",
                 "payload": upd,
-                "resumo": f"nome={nome_save}",
-                "detalhes": detalhes,
+                "resumo": f"nome={nome_save}, mens={mens_e}, dia={int(dia_e)}, ativo={bool(ativo_e)}",
+                "detalhes": [
+                    f"Nome: {nome_save} | Responsável: {upd['responsavel'] or '(vazio)'}",
+                    f"E-mail: {upd['responsavel_email'] or '(vazio)'} | CPF: {upd['responsavel_cpf'] or '(vazio)'}",
+                    f"Mensalidade: {formatar_moeda(mens_e)} | Dia: {int(dia_e)} | Boleto ativo: {'Sim' if ativo_e else 'Não'}",
+                ],
             }
             st.rerun()
         if excluir_ed:
@@ -2325,6 +2571,98 @@ def renderizar_pagina_alunas(
                 "detalhes": [f"Nome atual: {nome_atual}"],
             }
             st.rerun()
+
+
+def renderizar_pagina_cobrancas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str) -> None:
+    st.subheader("Cobranças e Boletos (Asaas)")
+    _, base_url, ok_api = get_asaas_config()
+    if not ok_api:
+        st.warning("Configure `ASAAS_API_KEY` nos Secrets do Streamlit para emitir ou sincronizar cobranças.")
+    else:
+        st.caption(f"Gateway ativo: Asaas (`{base_url}`)")
+
+    df_cob = carregar_tabela(sb, "cobrancas", opcional=True)
+
+    with st.expander("+ Emitir cobrança avulsa / teste", expanded=df_cob.empty):
+        if df_alunas.empty:
+            st.info("Cadastre alunas primeiro.")
+        else:
+            mapa_alunas = {
+                f"#{int(r['id'])} — {texto_limpo_ou_vazio(r.get('nome'))}": r.to_dict()
+                for _, r in df_alunas.iterrows()
+                if pd.notna(r.get("id"))
+            }
+            c1, c2, c3, c4 = st.columns([2.0, 1.0, 1.0, 1.0])
+            chave_aluna = c1.selectbox("Aluna", list(mapa_alunas.keys()), key="cob_aluna_sel")
+            aluna_row = mapa_alunas[chave_aluna]
+            valor_padrao = float(pd.to_numeric(aluna_row.get("valor_mensalidade"), errors="coerce") or 0.0)
+            dia_padrao = int(pd.to_numeric(aluna_row.get("dia_vencimento"), errors="coerce") or 10)
+            hoje = date.today()
+            venc_padrao = min(max(dia_padrao, 1), 28)
+            venc_sug = date(hoje.year, hoje.month, venc_padrao)
+            if venc_sug <= hoje:
+                venc_sug = hoje + timedelta(days=10)
+
+            valor_cob = c2.number_input("Valor (R$)", min_value=0.0, step=10.0, value=valor_padrao, key="cob_valor_num")
+            venc_cob = c3.date_input("Vencimento", value=venc_sug, format="DD/MM/YYYY", key="cob_venc_dt")
+            tipo_cob = c4.selectbox("Tipo", ["BOLETO", "PIX"], key="cob_tipo_sel")
+            comp_cob = venc_cob.strftime("%Y-%m")
+            if st.button("Emitir cobrança agora", type="primary", disabled=not ok_api, key="btn_emitir_cob"):
+                if valor_cob <= 0:
+                    st.warning("Informe um valor maior que R$ 0,00.")
+                else:
+                    ok_e, msg_e = emitir_cobranca_asaas(sb, aluna_row, valor_cob, venc_cob, comp_cob, billing_type=tipo_cob)
+                    if ok_e:
+                        st.success(msg_e)
+                        st.rerun()
+                    else:
+                        st.error(msg_e)
+
+    if df_cob.empty:
+        st.info("Nenhuma cobrança registada na tabela `cobrancas`.")
+        return
+
+    df_cob_copy = df_cob.copy()
+    df_cob_copy["_val"] = pd.to_numeric(df_cob_copy.get("valor"), errors="coerce").fillna(0.0)
+    df_cob_copy["_st"] = limpar_serie_texto_vazio(df_cob_copy.get("status", pd.Series("", index=df_cob_copy.index))).str.upper()
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Pendentes", int((df_cob_copy["_st"] == "PENDENTE").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "PENDENTE", "_val"].sum())))
+    m2.metric("Pagos", int((df_cob_copy["_st"] == "PAGO").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "PAGO", "_val"].sum())))
+    m3.metric("Vencidos", int((df_cob_copy["_st"] == "VENCIDO").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "VENCIDO", "_val"].sum())))
+    m4.metric("Cancelados", int((df_cob_copy["_st"] == "CANCELADO").sum()))
+
+    st_filtro = st.selectbox("Filtrar status", ["Todos"] + STATUS_COBRANCA, key="cob_filtro_status")
+    df_view = df_cob_copy.drop(columns=["_val", "_st"])
+    if st_filtro != "Todos":
+        df_view = df_view[limpar_serie_texto_vazio(df_view["status"]).str.upper() == st_filtro].copy()
+
+    renderizar_tabela_com_id_link(
+        df_view,
+        pagina_destino="Cobranças",
+        ocultar_colunas=COLUNAS_OCULTAS_TELA,
+        col_nome_filtro="aluna_nome",
+    )
+
+    if "id" in df_view.columns and not df_view.empty:
+        ids = df_view["id"].dropna().astype(int).tolist()
+        c_id, c_sync, c_canc = st.columns([1.4, 1.0, 1.0])
+        id_sel = c_id.selectbox("Selecionar cobrança (ID)", ids, key="cob_sel_id")
+        cob_row = df_view[df_view["id"] == id_sel].iloc[0].to_dict()
+        if c_sync.button("Sincronizar / Baixar", type="primary", disabled=not ok_api, use_container_width=True, key="btn_sync_cob"):
+            ok_s, msg_s = sincronizar_cobranca_asaas(sb, cob_row, usuario_atual)
+            if ok_s:
+                st.success(msg_s)
+                st.rerun()
+            else:
+                st.error(msg_s)
+        if c_canc.button("Cancelar cobrança", use_container_width=True, key="btn_canc_cob"):
+            ok_c, msg_c = cancelar_cobranca_asaas(sb, cob_row, usuario_atual)
+            if ok_c:
+                st.success(msg_c)
+                st.rerun()
+            else:
+                st.error(msg_c)
 
 
 def renderizar_pagina_categorias(
@@ -2547,7 +2885,7 @@ def main() -> None:
             tela_troca_senha_obrigatoria(sb, usuario_atual)
             return
 
-        menu_paginas = ["Resumo", "Lançamentos", "Inserir aluna", "Inserir categoria", "Conferência"]
+        menu_paginas = ["Resumo", "Lançamentos", "Cobranças", "Inserir aluna", "Inserir categoria", "Conferência"]
         if eh_admin:
             menu_paginas.extend(["Transferências", "Aprovações"])
 
@@ -2585,6 +2923,8 @@ def main() -> None:
             renderizar_painel_resumo(df_lancamentos, df_alunas, df_categorias)
         elif pagina == "Lançamentos":
             renderizar_pagina_lancamentos(sb, df_lancamentos, df_alunas, df_categorias, usuario_atual, eh_admin)
+        elif pagina == "Cobranças":
+            renderizar_pagina_cobrancas(sb, df_alunas, usuario_atual)
         elif pagina == "Inserir aluna":
             renderizar_pagina_alunas(sb, df_alunas, df_lancamentos, usuario_atual, eh_admin)
         elif pagina == "Inserir categoria":
