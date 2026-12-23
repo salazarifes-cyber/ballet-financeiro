@@ -2353,79 +2353,104 @@ def main() -> None:
         elif pagina == "Inserir aluna":
             st.subheader("Inserir aluna")
 
-            with st.expander("Registar aluna", expanded=True):
-                nome = st.text_input("Nome da aluna")
-                ativa = st.checkbox("Ativa", value=True)
-                if st.button("Guardar aluna", type="primary"):
-                    if not nome.strip():
-                        st.warning("Informe o nome da aluna.")
-                    else:
-                        try:
-                            sb.table("alunas").insert({"nome": nome.strip(), "ativa": ativa}).execute()
-                            st.success("Aluna registada.")
-                            st.cache_data.clear()
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"Falha ao registar: {exc}")
+            st.session_state.setdefault("aluna_painel_ativo", None)
+            col_a1, col_a2 = st.columns(2)
+            for chave_a, rotulo_a, col_a in [
+                ("registar", "➕ Registar aluna", col_a1),
+                ("excluir", "🗑️ Excluir aluna", col_a2),
+            ]:
+                with col_a:
+                    ativo_a = st.session_state["aluna_painel_ativo"] == chave_a
+                    if st.button(
+                        rotulo_a,
+                        key=f"btn_painel_aluna_{chave_a}",
+                        type="primary" if ativo_a else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state["aluna_painel_ativo"] = None if ativo_a else chave_a
+                        st.rerun()
 
-            if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
-                with st.expander("Excluir aluna", expanded=False):
-                    opcoes_alunas_exc = {
-                        f"#{int(r['id'])} — {normalizar_texto_aluna(r.get('nome', ''), fallback='Outro')}": int(r["id"])
-                        for _, r in df_alunas.iterrows()
-                        if pd.notna(r.get("id"))
-                    }
-                    rotulo_aluna_exc = st.selectbox(
-                        "Escolha a aluna para excluir",
-                        options=list(opcoes_alunas_exc.keys()),
-                        index=None,
-                        placeholder="Digite para pesquisar...",
-                        key="exc_aluna_select",
-                    )
-                    if rotulo_aluna_exc:
-                        aluna_id_exc = opcoes_alunas_exc[rotulo_aluna_exc]
-                        qtd_lanc_aluna = 0
-                        if not df_lancamentos.empty and "aluna_id" in df_lancamentos.columns:
-                            ids_l = pd.to_numeric(df_lancamentos["aluna_id"], errors="coerce")
-                            qtd_lanc_aluna = int((ids_l == aluna_id_exc).sum())
-                        if qtd_lanc_aluna > 0:
-                            st.warning(
-                                f"Esta aluna possui {qtd_lanc_aluna} lançamento(s) associado(s). "
-                                "Se a base de dados bloquear FK, remova ou reatribua os lançamentos antes."
-                            )
-                        conf_aluna = st.checkbox(
-                            "Confirmar exclusão definitiva da aluna",
-                            key="chk_exc_aluna",
+            painel_aluna = st.session_state["aluna_painel_ativo"]
+
+            if painel_aluna == "registar":
+                with st.container(border=True):
+                    st.markdown("#### Registar aluna")
+                    nome = st.text_input("Nome da aluna")
+                    ativa = st.checkbox("Ativa", value=True)
+                    if st.button("Guardar aluna", type="primary"):
+                        if not nome.strip():
+                            st.warning("Informe o nome da aluna.")
+                        else:
+                            try:
+                                sb.table("alunas").insert({"nome": nome.strip(), "ativa": ativa}).execute()
+                                st.success("Aluna registada.")
+                                st.cache_data.clear()
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Falha ao registar: {exc}")
+
+            elif painel_aluna == "excluir":
+                with st.container(border=True):
+                    st.markdown("#### Excluir aluna")
+                    if not df_alunas.empty and "id" in df_alunas.columns and "nome" in df_alunas.columns:
+                        opcoes_alunas_exc = {
+                            f"#{int(r['id'])} — {normalizar_texto_aluna(r.get('nome', ''), fallback='Outro')}": int(r["id"])
+                            for _, r in df_alunas.iterrows()
+                            if pd.notna(r.get("id"))
+                        }
+                        rotulo_aluna_exc = st.selectbox(
+                            "Escolha a aluna para excluir",
+                            options=list(opcoes_alunas_exc.keys()),
+                            index=None,
+                            placeholder="Digite para pesquisar...",
+                            key="exc_aluna_select",
                         )
-                        if st.button("Excluir aluna", key="btn_exc_aluna"):
-                            if not conf_aluna:
-                                st.warning("Marque a confirmação antes de excluir.")
-                            else:
-                                try:
-                                    resp_del = (
-                                        sb.table("alunas")
-                                        .delete()
-                                        .eq("id", aluna_id_exc)
-                                        .execute()
-                                    )
-                                    if not resp_del.data:
-                                        st.error(
-                                            "Nenhuma aluna foi excluída (verifique RLS/FK no Supabase)."
+                        if rotulo_aluna_exc:
+                            aluna_id_exc = opcoes_alunas_exc[rotulo_aluna_exc]
+                            qtd_lanc_aluna = 0
+                            if not df_lancamentos.empty and "aluna_id" in df_lancamentos.columns:
+                                ids_l = pd.to_numeric(df_lancamentos["aluna_id"], errors="coerce")
+                                qtd_lanc_aluna = int((ids_l == aluna_id_exc).sum())
+                            if qtd_lanc_aluna > 0:
+                                st.warning(
+                                    f"Esta aluna possui {qtd_lanc_aluna} lançamento(s) associado(s). "
+                                    "Se a base de dados bloquear FK, remova ou reatribua os lançamentos antes."
+                                )
+                            conf_aluna = st.checkbox(
+                                "Confirmar exclusão definitiva da aluna",
+                                key="chk_exc_aluna",
+                            )
+                            if st.button("Excluir aluna", key="btn_exc_aluna"):
+                                if not conf_aluna:
+                                    st.warning("Marque a confirmação antes de excluir.")
+                                else:
+                                    try:
+                                        resp_del = (
+                                            sb.table("alunas")
+                                            .delete()
+                                            .eq("id", aluna_id_exc)
+                                            .execute()
                                         )
-                                    else:
-                                        registrar_auditoria(
-                                            sb=sb,
-                                            lancamento_id=None,
-                                            titulo_snapshot=rotulo_aluna_exc,
-                                            acao="EXCLUIR_ALUNA",
-                                            usuario=usuario_atual,
-                                            resumo_alteracoes="Aluna excluída do registo",
-                                        )
-                                        st.success("Aluna excluída.")
-                                        st.cache_data.clear()
-                                        st.rerun()
-                                except Exception as exc:
-                                    st.error(f"Falha ao excluir aluna: {exc}")
+                                        if not resp_del.data:
+                                            st.error(
+                                                "Nenhuma aluna foi excluída (verifique RLS/FK no Supabase)."
+                                            )
+                                        else:
+                                            registrar_auditoria(
+                                                sb=sb,
+                                                lancamento_id=None,
+                                                titulo_snapshot=rotulo_aluna_exc,
+                                                acao="EXCLUIR_ALUNA",
+                                                usuario=usuario_atual,
+                                                resumo_alteracoes="Aluna excluída do registo",
+                                            )
+                                            st.success("Aluna excluída.")
+                                            st.cache_data.clear()
+                                            st.rerun()
+                                    except Exception as exc:
+                                        st.error(f"Falha ao excluir aluna: {exc}")
+                    else:
+                        st.info("Nenhuma aluna registada para excluir.")
 
             renderizar_comparador_sisdanca(df_alunas_sistema=df_alunas, sb=sb)
 
@@ -2435,81 +2460,106 @@ def main() -> None:
         elif pagina == "Inserir categoria":
             st.subheader("Inserir categoria")
 
-            with st.expander("Nova categoria", expanded=True):
-                nome_cat = st.text_input("Nome da categoria")
-                tipo_cat = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
-                if st.button("Guardar categoria", type="primary"):
-                    if not nome_cat.strip():
-                        st.warning("Informe o nome da categoria.")
-                    else:
-                        try:
-                            sb.table("categorias").insert(
-                                {"nome": nome_cat.strip(), "tipo": tipo_cat}
-                            ).execute()
-                            st.success("Categoria guardada.")
-                            st.cache_data.clear()
-                            st.rerun()
-                        except Exception as exc:
-                            st.error(f"Falha ao guardar: {exc}")
+            st.session_state.setdefault("cat_painel_ativo", None)
+            col_c1, col_c2 = st.columns(2)
+            for chave_c, rotulo_c, col_c in [
+                ("nova", "➕ Nova categoria", col_c1),
+                ("excluir", "🗑️ Excluir categoria", col_c2),
+            ]:
+                with col_c:
+                    ativo_c = st.session_state["cat_painel_ativo"] == chave_c
+                    if st.button(
+                        rotulo_c,
+                        key=f"btn_painel_cat_{chave_c}",
+                        type="primary" if ativo_c else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state["cat_painel_ativo"] = None if ativo_c else chave_c
+                        st.rerun()
 
-            if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
-                with st.expander("Excluir categoria", expanded=False):
-                    opcoes_cat_exc = {
-                        f"#{int(r['id'])} — {str(r.get('nome', '')).strip()} ({str(r.get('tipo', '')).strip()})": int(r["id"])
-                        for _, r in df_categorias.iterrows()
-                        if pd.notna(r.get("id"))
-                    }
-                    rotulo_cat_exc = st.selectbox(
-                        "Escolha a categoria para excluir",
-                        options=list(opcoes_cat_exc.keys()),
-                        index=None,
-                        placeholder="Digite para pesquisar...",
-                        key="exc_cat_select",
-                    )
-                    if rotulo_cat_exc:
-                        cat_id_exc = opcoes_cat_exc[rotulo_cat_exc]
-                        qtd_lanc_cat = 0
-                        if not df_lancamentos.empty and "categoria_id" in df_lancamentos.columns:
-                            ids_c = pd.to_numeric(df_lancamentos["categoria_id"], errors="coerce")
-                            qtd_lanc_cat = int((ids_c == cat_id_exc).sum())
-                        if qtd_lanc_cat > 0:
-                            st.warning(
-                                f"Esta categoria possui {qtd_lanc_cat} lançamento(s) associado(s). "
-                                "Se a base de dados bloquear FK, reatribua os lançamentos antes."
-                            )
-                        conf_cat = st.checkbox(
-                            "Confirmar exclusão definitiva da categoria",
-                            key="chk_exc_cat",
+            painel_cat = st.session_state["cat_painel_ativo"]
+
+            if painel_cat == "nova":
+                with st.container(border=True):
+                    st.markdown("#### Nova categoria")
+                    nome_cat = st.text_input("Nome da categoria")
+                    tipo_cat = st.selectbox("Tipo", ["ENTRADA", "SAIDA"])
+                    if st.button("Guardar categoria", type="primary"):
+                        if not nome_cat.strip():
+                            st.warning("Informe o nome da categoria.")
+                        else:
+                            try:
+                                sb.table("categorias").insert(
+                                    {"nome": nome_cat.strip(), "tipo": tipo_cat}
+                                ).execute()
+                                st.success("Categoria guardada.")
+                                st.cache_data.clear()
+                                st.rerun()
+                            except Exception as exc:
+                                st.error(f"Falha ao guardar: {exc}")
+
+            elif painel_cat == "excluir":
+                with st.container(border=True):
+                    st.markdown("#### Excluir categoria")
+                    if not df_categorias.empty and "id" in df_categorias.columns and "nome" in df_categorias.columns:
+                        opcoes_cat_exc = {
+                            f"#{int(r['id'])} — {str(r.get('nome', '')).strip()} ({str(r.get('tipo', '')).strip()})": int(r["id"])
+                            for _, r in df_categorias.iterrows()
+                            if pd.notna(r.get("id"))
+                        }
+                        rotulo_cat_exc = st.selectbox(
+                            "Escolha a categoria para excluir",
+                            options=list(opcoes_cat_exc.keys()),
+                            index=None,
+                            placeholder="Digite para pesquisar...",
+                            key="exc_cat_select",
                         )
-                        if st.button("Excluir categoria", key="btn_exc_cat"):
-                            if not conf_cat:
-                                st.warning("Marque a confirmação antes de excluir.")
-                            else:
-                                try:
-                                    resp_del = (
-                                        sb.table("categorias")
-                                        .delete()
-                                        .eq("id", cat_id_exc)
-                                        .execute()
-                                    )
-                                    if not resp_del.data:
-                                        st.error(
-                                            "Nenhuma categoria foi excluída (verifique RLS/FK no Supabase)."
+                        if rotulo_cat_exc:
+                            cat_id_exc = opcoes_cat_exc[rotulo_cat_exc]
+                            qtd_lanc_cat = 0
+                            if not df_lancamentos.empty and "categoria_id" in df_lancamentos.columns:
+                                ids_c = pd.to_numeric(df_lancamentos["categoria_id"], errors="coerce")
+                                qtd_lanc_cat = int((ids_c == cat_id_exc).sum())
+                            if qtd_lanc_cat > 0:
+                                st.warning(
+                                    f"Esta categoria possui {qtd_lanc_cat} lançamento(s) associado(s). "
+                                    "Se a base de dados bloquear FK, reatribua os lançamentos antes."
+                                )
+                            conf_cat = st.checkbox(
+                                "Confirmar exclusão definitiva da categoria",
+                                key="chk_exc_cat",
+                            )
+                            if st.button("Excluir categoria", key="btn_exc_cat"):
+                                if not conf_cat:
+                                    st.warning("Marque a confirmação antes de excluir.")
+                                else:
+                                    try:
+                                        resp_del = (
+                                            sb.table("categorias")
+                                            .delete()
+                                            .eq("id", cat_id_exc)
+                                            .execute()
                                         )
-                                    else:
-                                        registrar_auditoria(
-                                            sb=sb,
-                                            lancamento_id=None,
-                                            titulo_snapshot=rotulo_cat_exc,
-                                            acao="EXCLUIR_CATEGORIA",
-                                            usuario=usuario_atual,
-                                            resumo_alteracoes="Categoria excluída do registo",
-                                        )
-                                        st.success("Categoria excluída.")
-                                        st.cache_data.clear()
-                                        st.rerun()
-                                except Exception as exc:
-                                    st.error(f"Falha ao excluir categoria: {exc}")
+                                        if not resp_del.data:
+                                            st.error(
+                                                "Nenhuma categoria foi excluída (verifique RLS/FK no Supabase)."
+                                            )
+                                        else:
+                                            registrar_auditoria(
+                                                sb=sb,
+                                                lancamento_id=None,
+                                                titulo_snapshot=rotulo_cat_exc,
+                                                acao="EXCLUIR_CATEGORIA",
+                                                usuario=usuario_atual,
+                                                resumo_alteracoes="Categoria excluída do registo",
+                                            )
+                                            st.success("Categoria excluída.")
+                                            st.cache_data.clear()
+                                            st.rerun()
+                                    except Exception as exc:
+                                        st.error(f"Falha ao excluir categoria: {exc}")
+                    else:
+                        st.info("Nenhuma categoria registada para excluir.")
 
             st.markdown("### Categorias registadas")
             st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
