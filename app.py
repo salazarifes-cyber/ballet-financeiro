@@ -793,6 +793,51 @@ def sincronizar_transferencias_sisbank_dia(
         return False, f"Falha ao sincronizar transferências do dia: {exc}"
 
 
+def listar_dias_sisbank_periodo(
+    df_lancamentos: pd.DataFrame,
+    mes_ano: str | None = None,
+) -> list[str]:
+    if df_lancamentos.empty:
+        return []
+    dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
+    orig_u = df_lancamentos.get("origem", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
+    cat_u = df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
+
+    mask = dt_s.notna() & (orig_u == "SISBANK") & (cat_u != CATEGORIA_TRANSF_SISBANK)
+    if mes_ano and mes_ano not in ("Todos", "Sem data"):
+        mask = mask & (dt_s.dt.strftime("%m/%Y") == mes_ano)
+
+    return sorted(dt_s.loc[mask].dt.strftime("%Y-%m-%d").unique().tolist())
+
+
+def sincronizar_transferencias_lote(
+    sb: Client,
+    df_lancamentos: pd.DataFrame,
+    dias_iso: list[str],
+    usuario: str,
+) -> tuple[int, list[str]]:
+    aplicados = 0
+    erros: list[str] = []
+    df_base = df_lancamentos.copy()
+
+    for dia_iso in dias_iso:
+        t_ent, t_sai = calcular_transf_automatica_dia(df_base, dia_iso)
+        ok, msg = sincronizar_transferencias_sisbank_dia(
+            sb=sb,
+            df_lancamentos=df_base,
+            data_iso=dia_iso,
+            transf_entrada=t_ent,
+            transf_saida=t_sai,
+            usuario=usuario,
+        )
+        if ok:
+            aplicados += 1
+        else:
+            erros.append(f"{dia_iso}: {msg}")
+
+    return aplicados, erros
+
+
 def ler_extrato_upload(uploaded_file) -> pd.DataFrame:
     nome = uploaded_file.name.lower()
     raw = uploaded_file.getvalue()
@@ -1792,7 +1837,10 @@ def renderizar_painel_resumo(
         ).str.lower()
         df_filtrado = df_filtrado[alvo.str.contains(busca_res, regex=False)].copy()
 
-    mask_op_res = df_filtrado["categoria_resolvida"].astype(str).str.upper().str.strip() != CATEGORIA_TRANSF_SISBANK
+    mask_op_res = (
+        df_filtrado["categoria_resolvida"].astype(str).str.upper().str.strip()
+        != CATEGORIA_TRANSF_SISBANK
+    )
     df_res_op = df_filtrado[mask_op_res]
 
     entradas = float(df_res_op.loc[df_res_op["_tipo"] == "ENTRADA", "_val"].sum())
@@ -1804,7 +1852,13 @@ def renderizar_painel_resumo(
 
     delta_saldo_txt = None
     if not df_anterior.empty:
-        cat_ant = df_anterior.get("categoria", pd.Series("", index=df_anterior.index)).fillna("").astype(str).str.upper().str.strip()
+        cat_ant = (
+            df_anterior.get("categoria", pd.Series("", index=df_anterior.index))
+            .fillna("")
+            .astype(str)
+            .str.upper()
+            .str.strip()
+        )
         df_ant_op = df_anterior[cat_ant != CATEGORIA_TRANSF_SISBANK]
         ent_ant = float(df_ant_op.loc[df_ant_op["_tipo"] == "ENTRADA", "_val"].sum())
         sai_ant = float(df_ant_op.loc[df_ant_op["_tipo"] == "SAIDA", "_val"].sum())
@@ -2981,6 +3035,65 @@ def main() -> None:
                     "Escolha o mês/ano e envie o relatório PDF (`pagamento_por_dia.pdf`) "
                     "ou folha de cálculo (.csv, .xlsx ou .xls, incluindo `fluxo_caixa.xls`) para comparar."
                 )
+
+                with st.expander(
+                    "⚡ Gerar / sincronizar transferências SisBank retroativas (fechamento do mês)",
+                    expanded=True,
+                ):
+                    meses_retro = (
+                        obter_opcoes_mes_ano(df_lancamentos["data"])
+                        if not df_lancamentos.empty and "data" in df_lancamentos.columns
+                        else ["Todos"]
+                    )
+                    default_idx = meses_retro.index("10/2026") if "10/2026" in meses_retro else 0
+                    mes_retro = st.selectbox(
+                        "Mês/Ano para retroagir", meses_retro, index=default_idx, key="retro_mes_sb"
+                    )
+
+                    dias_alvo = listar_dias_sisbank_periodo(df_lancamentos, mes_retro)
+                    if not dias_alvo:
+                        st.info("Nenhum dia com lançamentos SISBANK encontrado para esse recorte.")
+                    else:
+                        linhas_previa = []
+                        for d_iso in dias_alvo:
+                            res_d = calcular_resumo_dia_sisbank(df_lancamentos, d_iso)
+                            t_ent, t_sai = calcular_transf_automatica_dia(df_lancamentos, d_iso)
+                            linhas_previa.append(
+                                {
+                                    "data": datetime.strptime(d_iso, "%Y-%m-%d").strftime("%d/%m/%Y"),
+                                    "ent_sb_op": res_d["entradas_sisbank_operacionais"],
+                                    "sai_sb_op": res_d["saidas_sisbank_operacionais"],
+                                    "transf_ent_gerar": t_ent,
+                                    "transf_sai_gerar": t_sai,
+                                    "transf_ent_atual": res_d["linhas_transf_entrada_registradas"],
+                                    "transf_sai_atual": res_d["linhas_transf_saida_registradas"],
+                                }
+                            )
+                        st.dataframe(
+                            formatar_df_br(pd.DataFrame(linhas_previa)),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
+
+                        if st.button(
+                            f"Gerar/atualizar transferências de {len(dias_alvo)} dia(s) em {mes_retro}",
+                            type="primary",
+                            key="btn_gerar_retro_sb",
+                        ):
+                            ok_qtd, err_list = sincronizar_transferencias_lote(
+                                sb, df_lancamentos, dias_alvo, usuario_atual
+                            )
+                            st.cache_data.clear()
+                            if err_list:
+                                st.warning(
+                                    f"Sincronizados {ok_qtd} dia(s) com avisos: {' | '.join(err_list)}"
+                                )
+                            else:
+                                st.success(
+                                    f"Transferências retroativas sincronizadas em {ok_qtd} dia(s) de {mes_retro}."
+                                )
+                            st.rerun()
+
                 meses_conf = (
                     obter_opcoes_mes_ano(df_lancamentos["data"])
                     if not df_lancamentos.empty and "data" in df_lancamentos.columns
