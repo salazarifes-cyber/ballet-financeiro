@@ -762,6 +762,66 @@ def _agrupar_por_data_dt(df: pd.DataFrame, col_val: str) -> pd.Series:
     return s
 
 
+def renderizar_seletor_tipo_lado_a_lado(seq: int) -> str:
+    chave_tipo = f"lanc_tipo_valor_{seq}"
+    if chave_tipo not in st.session_state:
+        st.session_state[chave_tipo] = "ENTRADA"
+    tipo_atual = st.session_state[chave_tipo]
+
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stHorizontalBlock"] button[kind="secondary"].tipo-btn-entrada {
+            border: 2px solid #16a34a;
+            background-color: #dcfce7;
+            color: #14532d;
+            font-weight: 700;
+        }
+        div[data-testid="stHorizontalBlock"] button[kind="secondary"].tipo-btn-saida {
+            border: 2px solid #dc2626;
+            background-color: #fee2e2;
+            color: #7f1d1d;
+            font-weight: 700;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    st.caption("Tipo")
+    col_ent, col_sai = st.columns(2)
+    with col_ent:
+        label_ent = "✅ ENTRADA" if tipo_atual == "ENTRADA" else "ENTRADA"
+        if st.button(
+            label_ent,
+            key=f"btn_tipo_entrada_{seq}",
+            use_container_width=True,
+            type="primary" if tipo_atual == "ENTRADA" else "secondary",
+        ):
+            st.session_state[chave_tipo] = "ENTRADA"
+            st.rerun()
+    with col_sai:
+        label_sai = "🛑 SAÍDA" if tipo_atual == "SAIDA" else "SAÍDA"
+        if st.button(
+            label_sai,
+            key=f"btn_tipo_saida_{seq}",
+            use_container_width=True,
+            type="primary" if tipo_atual == "SAIDA" else "secondary",
+        ):
+            st.session_state[chave_tipo] = "SAIDA"
+            st.rerun()
+
+    cor_indicador = "#16a34a" if st.session_state[chave_tipo] == "ENTRADA" else "#dc2626"
+    bg_indicador = "#dcfce7" if st.session_state[chave_tipo] == "ENTRADA" else "#fee2e2"
+    st.markdown(
+        f"<div style='margin-top:4px;font-size:0.82rem;color:{cor_indicador};"
+        f"background:{bg_indicador};padding:3px 8px;border-radius:6px;font-weight:700;text-align:center;'>"
+        f"Selecionado: {st.session_state[chave_tipo]}</div>",
+        unsafe_allow_html=True,
+    )
+    return st.session_state[chave_tipo]
+
+
 def select_com_busca_e_outros(
     label: str,
     opcoes: list[str],
@@ -1792,7 +1852,7 @@ def main() -> None:
 
                 col_t, col_o, col_p = st.columns(3)
                 with col_t:
-                    tipo_lanc = st.selectbox("Tipo", ["ENTRADA", "SAIDA"], key=f"lanc_tipo_{seq}")
+                    tipo_lanc = renderizar_seletor_tipo_lado_a_lado(seq)
                 with col_o:
                     origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
                 with col_p:
@@ -2659,6 +2719,102 @@ def main() -> None:
                                     use_container_width=True,
                                     hide_index=True,
                                 )
+
+                                divergentes = comp_op[comp_op["status"] == "DIVERGENTE"]
+                                if not divergentes.empty:
+                                    st.markdown("### Detalhes dos dias DIVERGENTE (clique para abrir)")
+                                    chave_div_ativa = "conf_dia_divergente_ativo"
+                                    dias_div_lista = divergentes["data"].tolist()
+
+                                    cols_btns = st.columns(min(len(dias_div_lista), 5))
+                                    for idx_d, dia_str in enumerate(dias_div_lista):
+                                        with cols_btns[idx_d % len(cols_btns)]:
+                                            ativo = st.session_state.get(chave_div_ativa) == dia_str
+                                            if st.button(
+                                                f"🔴 {dia_str} — DIVERGENTE",
+                                                key=f"btn_div_{dia_str}",
+                                                type="primary" if ativo else "secondary",
+                                                use_container_width=True,
+                                            ):
+                                                st.session_state[chave_div_ativa] = (
+                                                    None if ativo else dia_str
+                                                )
+                                                st.rerun()
+
+                                    for _, row_div in divergentes.iterrows():
+                                        dia_str = row_div["data"]
+                                        dt_ref = row_div["data_dt"]
+                                        expandido = st.session_state.get(chave_div_ativa) == dia_str
+                                        titulo_exp = (
+                                            f"{dia_str} — DIVERGENTE | "
+                                            f"dif_ent: {formatar_moeda(float(row_div['dif_ent']))} | "
+                                            f"dif_sai: {formatar_moeda(float(row_div['dif_sai']))} | "
+                                            f"dif_liq: {formatar_moeda(float(row_div['dif_liq']))}"
+                                        )
+                                        with st.expander(titulo_exp, expanded=expandido):
+                                            m_d1, m_d2, m_d3 = st.columns(3)
+                                            m_d1.metric(
+                                                "Dif. Entradas (Sis - PDF)",
+                                                formatar_moeda(float(row_div["dif_ent"])),
+                                                delta=f"PDF {formatar_moeda(float(row_div['ent_pdf']))} | Sis {formatar_moeda(float(row_div['ent_sis']))}",
+                                            )
+                                            m_d2.metric(
+                                                "Dif. Saídas (Sis - PDF)",
+                                                formatar_moeda(float(row_div["dif_sai"])),
+                                                delta=f"PDF {formatar_moeda(float(row_div['sai_pdf']))} | Sis {formatar_moeda(float(row_div['sai_sis']))}",
+                                            )
+                                            m_d3.metric(
+                                                "Dif. Líquida",
+                                                formatar_moeda(float(row_div["dif_liq"])),
+                                            )
+
+                                            col_pdf_d, col_sis_d = st.columns(2)
+                                            with col_pdf_d:
+                                                st.markdown("**PDF (sem transferências)**")
+                                                df_pdf_dia = df_pdf[df_pdf["data_dt"] == dt_ref]
+                                                if df_pdf_dia.empty:
+                                                    st.info("Sem linhas no PDF para este dia.")
+                                                else:
+                                                    st.dataframe(
+                                                        formatar_df_br(
+                                                            df_pdf_dia[
+                                                                ["tipo", "referencia", "forma", "valor"]
+                                                            ]
+                                                        ),
+                                                        use_container_width=True,
+                                                        hide_index=True,
+                                                    )
+                                            with col_sis_d:
+                                                st.markdown("**Sistema**")
+                                                if df_sis.empty or "data_dt" not in df_sis.columns:
+                                                    st.info("Sem lançamentos no sistema para este dia.")
+                                                else:
+                                                    df_sis_dia = df_sis[df_sis["data_dt"] == dt_ref]
+                                                    if df_sis_dia.empty:
+                                                        st.info("Sem lançamentos no sistema para este dia.")
+                                                    else:
+                                                        cols_s_dia = [
+                                                            c
+                                                            for c in (
+                                                                "id",
+                                                                "tipo",
+                                                                "origem",
+                                                                "_aluna_norm",
+                                                                "categoria",
+                                                                "descricao",
+                                                                "valor",
+                                                            )
+                                                            if c in df_sis_dia.columns
+                                                        ]
+                                                        st.dataframe(
+                                                            formatar_df_br(
+                                                                df_sis_dia[cols_s_dia].rename(
+                                                                    columns={"_aluna_norm": "aluna"}
+                                                                )
+                                                            ),
+                                                            use_container_width=True,
+                                                            hide_index=True,
+                                                        )
 
                             with st.expander("Diagnóstico de linhas operacionais do PDF"):
                                 st.caption(f"PDF operacionais: {len(df_pdf)}")
