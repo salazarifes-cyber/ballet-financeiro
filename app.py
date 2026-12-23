@@ -657,6 +657,28 @@ def parse_valor_br(serie: pd.Series) -> pd.Series:
     return res
 
 
+def calcular_transf_automatica_dia(df_lancamentos: pd.DataFrame, data_iso: str) -> tuple[float, float]:
+    """Calcula entrada e saída automáticas de transferência do dia com abatimento de saída SisBank."""
+    if df_lancamentos.empty:
+        return 0.0, 0.0
+    dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
+    df_d = df_lancamentos[dt_s.dt.strftime("%Y-%m-%d") == data_iso]
+    if df_d.empty:
+        return 0.0, 0.0
+
+    cat_u = df_d.get("categoria", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
+    tipo_u = df_d.get("tipo", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
+    orig_u = df_d.get("origem", pd.Series("", index=df_d.index)).fillna("").astype(str).str.upper().str.strip()
+    vals = pd.to_numeric(df_d.get("valor", 0), errors="coerce").fillna(0.0).abs()
+
+    mask_op = (orig_u == "SISBANK") & (cat_u != CATEGORIA_TRANSF_SISBANK)
+    ent_sb = float(vals[mask_op & (tipo_u == "ENTRADA")].sum())
+    sai_sb = float(vals[mask_op & (tipo_u == "SAIDA")].sum())
+
+    base_transf = max(0.0, round(ent_sb - sai_sb, 2))
+    return base_transf, base_transf
+
+
 def calcular_resumo_dia_sisbank(
     df_lancamentos: pd.DataFrame,
     data_iso: str,
@@ -665,7 +687,7 @@ def calcular_resumo_dia_sisbank(
 ) -> dict:
     if df_lancamentos.empty:
         ent_op = sai_op = 0.0
-        ent_sb_op = 0.0
+        ent_sb_op = sai_sb_op = 0.0
         linhas_transf_ent = 0.0
         linhas_transf_sai = 0.0
     else:
@@ -684,6 +706,7 @@ def calcular_resumo_dia_sisbank(
         ent_op = float(vals[mask_op & (tipo_u == "ENTRADA")].sum())
         sai_op = float(vals[mask_op & (tipo_u == "SAIDA")].sum())
         ent_sb_op = float(vals[mask_op & (tipo_u == "ENTRADA") & (orig_u == "SISBANK")].sum())
+        sai_sb_op = float(vals[mask_op & (tipo_u == "SAIDA") & (orig_u == "SISBANK")].sum())
         linhas_transf_ent = float(vals[mask_transf & (tipo_u == "ENTRADA")].sum())
         linhas_transf_sai = float(vals[mask_transf & (tipo_u == "SAIDA")].sum())
 
@@ -693,6 +716,7 @@ def calcular_resumo_dia_sisbank(
         "entradas_operacionais": ent_op,
         "saidas_operacionais": sai_op,
         "entradas_sisbank_operacionais": ent_sb_op,
+        "saidas_sisbank_operacionais": sai_sb_op,
         "transf_entrada": t_ent,
         "transf_saida": t_sai,
         "dif_transf": t_ent - t_sai,
@@ -719,7 +743,6 @@ def sincronizar_transferencias_sisbank_dia(
     if not df_lancamentos.empty and "id" in df_lancamentos.columns:
         dt_s = parse_datas_seguro(df_lancamentos.get("data", pd.Series("", index=df_lancamentos.index)))
         cat_s = df_lancamentos.get("categoria", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
-        tipo_s = df_lancamentos.get("tipo", pd.Series("", index=df_lancamentos.index)).fillna("").astype(str).str.upper().str.strip()
         sub = df_lancamentos[(dt_s.dt.strftime("%Y-%m-%d") == data_iso) & (cat_s == CATEGORIA_TRANSF_SISBANK)]
         for _, r in sub.iterrows():
             lid = int(r["id"])
@@ -2173,16 +2196,24 @@ def main() -> None:
                     if origem_lanc == "SISBANK":
                         data_iso_ref = data_ref.strftime("%Y-%m-%d")
                         res_sb = calcular_resumo_dia_sisbank(df_lancamentos, data_iso_ref)
+                        base_auto = max(
+                            0.0,
+                            round(
+                                res_sb["entradas_sisbank_operacionais"]
+                                - res_sb["saidas_sisbank_operacionais"],
+                                2,
+                            ),
+                        )
                         with st.container(border=True):
                             st.markdown(f"**Transferências SisBank do dia ({data_ref.strftime('%d/%m/%Y')})**")
                             st.caption(
-                                "Não assume automaticamente que transferência == total SisBank (ex.: abatimentos como pagamento do sistema). "
-                                "Saída de transferência pode ser diferente da entrada."
+                                "Ao guardar um lançamento SISBANK, o sistema calcula automaticamente a transferência "
+                                "abatendo saídas SisBank operacionais e sincroniza entrada e saída de transferência."
                             )
                             ts1, ts2, ts3 = st.columns(3)
                             ts1.metric("Entradas SisBank (op.)", formatar_moeda(res_sb["entradas_sisbank_operacionais"]))
-                            ts2.metric("Transf. Entrada registada", formatar_moeda(res_sb["linhas_transf_entrada_registradas"]))
-                            ts3.metric("Transf. Saída registada", formatar_moeda(res_sb["linhas_transf_saida_registradas"]))
+                            ts2.metric("Saídas SisBank (op.)", formatar_moeda(res_sb["saidas_sisbank_operacionais"]))
+                            ts3.metric("Base transf. automática", formatar_moeda(base_auto))
 
                             tc1, tc2, tc3 = st.columns([1.2, 1.2, 1.2])
                             with tc1:
@@ -2191,7 +2222,7 @@ def main() -> None:
                                     min_value=0.0,
                                     step=10.0,
                                     format="%.2f",
-                                    value=float(res_sb["linhas_transf_entrada_registradas"] or res_sb["entradas_sisbank_operacionais"]),
+                                    value=float(base_auto),
                                     key=f"transf_ent_dia_{data_iso_ref}",
                                 )
                             with tc2:
@@ -2200,7 +2231,7 @@ def main() -> None:
                                     min_value=0.0,
                                     step=10.0,
                                     format="%.2f",
-                                    value=float(res_sb["linhas_transf_saida_registradas"]),
+                                    value=float(base_auto),
                                     key=f"transf_sai_dia_{data_iso_ref}",
                                 )
                             with tc3:
@@ -2228,8 +2259,9 @@ def main() -> None:
 
                     if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
                         nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
+                        data_iso_lanc = data_ref.strftime("%Y-%m-%d")
                         payload: dict[str, object] = {
-                            "data": data_ref.strftime("%Y-%m-%d"),
+                            "data": data_iso_lanc,
                             "tipo": tipo_lanc,
                             "origem": origem_lanc,
                             "forma_pagamento": forma_pgto,
@@ -2276,9 +2308,26 @@ def main() -> None:
                                     f"categoria={payload.get('categoria')})"
                                 ),
                             )
+
+                            msg_extra_transf = ""
+                            if origem_lanc == "SISBANK":
+                                df_atualizado = carregar_tabela(sb, "lancamentos")
+                                t_ent_auto, t_sai_auto = calcular_transf_automatica_dia(
+                                    df_atualizado, data_iso_lanc
+                                )
+                                ok_t, msg_t = sincronizar_transferencias_sisbank_dia(
+                                    sb=sb,
+                                    df_lancamentos=df_atualizado,
+                                    data_iso=data_iso_lanc,
+                                    transf_entrada=t_ent_auto,
+                                    transf_saida=t_sai_auto,
+                                    usuario=usuario_atual,
+                                )
+                                msg_extra_transf = f" {msg_t}" if ok_t else f" (Aviso transf.: {msg_t})"
+
                             st.session_state["lanc_form_seq"] = seq + 1
                             st.session_state["lanc_feedback"] = (
-                                f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')})."
+                                f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')}).{msg_extra_transf}"
                             )
                             st.cache_data.clear()
                             st.rerun()
