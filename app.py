@@ -683,11 +683,14 @@ def parse_datas_seguro(serie: pd.Series) -> pd.Series:
     dt = pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
     faltando = dt.isna()
     if faltando.any():
-        dt.loc[faltando] = pd.to_datetime(s.loc[faltando], format="%d/%m/%Y", errors="coerce")
+        dt2 = pd.to_datetime(s.loc[faltando], format="%d/%m/%Y", errors="coerce")
+        dt = dt.combine_first(dt2)
     faltando2 = dt.isna()
     if faltando2.any():
-        dt.loc[faltando2] = pd.to_datetime(serie.loc[faltando2], errors="coerce", dayfirst=True)
-    return dt
+        orig_sub = serie.loc[faltando2]
+        dt3 = pd.to_datetime(orig_sub, errors="coerce", dayfirst=True)
+        dt = dt.combine_first(dt3)
+    return pd.to_datetime(dt, errors="coerce")
 
 
 def formatar_moeda(valor: float) -> str:
@@ -771,7 +774,11 @@ def formatar_df_br(
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
             out.loc[~mask, col] = ""
         elif "data" in col_low or "vencimento" in col_low:
-            parsed = parse_datas_seguro(out[col])
+            serie_col = out[col]
+            if pd.api.types.is_numeric_dtype(serie_col) and "vencimento" in col_low:
+                out[col] = limpar_serie_texto_vazio(serie_col)
+                continue
+            parsed = parse_datas_seguro(serie_col)
             out[col] = out[col].astype(object)
             mask = parsed.notna()
             if mask.any():
