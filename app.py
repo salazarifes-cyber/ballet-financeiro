@@ -811,6 +811,92 @@ def _agrupar_por_data_dt(df: pd.DataFrame, col_val: str) -> pd.Series:
     return s
 
 
+def _marcar_linhas_exclusivas(
+    df_a: pd.DataFrame,
+    df_b: pd.DataFrame,
+    col_tipo_a: str = "tipo",
+    col_val_a: str = "valor",
+    col_tipo_b: str = "tipo",
+    col_val_b: str = "valor",
+    tol_valor: float = 0.01,
+) -> tuple[list[bool], list[bool]]:
+    if df_a.empty and df_b.empty:
+        return [], []
+
+    def _chave(tipo_v, val_v):
+        t = str(tipo_v or "").strip().upper()
+        try:
+            v = float(pd.to_numeric(val_v, errors="coerce") or 0.0)
+        except Exception:
+            v = 0.0
+        return t, round(abs(v), 2)
+
+    itens_a = [
+        (i, *_chave(r.get(col_tipo_a), r.get(col_val_a)))
+        for i, (_, r) in enumerate(df_a.iterrows())
+    ]
+    itens_b = [
+        (j, *_chave(r.get(col_tipo_b), r.get(col_val_b)))
+        for j, (_, r) in enumerate(df_b.iterrows())
+    ]
+
+    usados_b: set[int] = set()
+    excl_a = [True] * len(itens_a)
+    excl_b = [True] * len(itens_b)
+
+    for pos_a, (_, tipo_a, val_a) in enumerate(itens_a):
+        melhor_j = None
+        melhor_diff = None
+        for pos_b, (j_real, tipo_b, val_b) in enumerate(itens_b):
+            if j_real in usados_b:
+                continue
+            if tipo_a and tipo_b and tipo_a != tipo_b:
+                continue
+            diff = abs(val_a - val_b)
+            if diff <= max(tol_valor, 0.01):
+                if melhor_diff is None or diff < melhor_diff:
+                    melhor_diff = diff
+                    melhor_j = (pos_b, j_real)
+        if melhor_j is not None:
+            pos_b, j_real = melhor_j
+            usados_b.add(j_real)
+            excl_a[pos_a] = False
+            excl_b[pos_b] = False
+
+    return excl_a, excl_b
+
+
+def renderizar_tabela_destaque_exclusivos(
+    df_exibir: pd.DataFrame,
+    mascara_exclusivos: list[bool],
+) -> None:
+    if df_exibir.empty:
+        st.info("Sem linhas para exibir.")
+        return
+
+    df_reset = df_exibir.reset_index(drop=True)
+    mask_arr = (
+        list(mascara_exclusivos)[: len(df_reset)]
+        if mascara_exclusivos
+        else [False] * len(df_reset)
+    )
+    if len(mask_arr) < len(df_reset):
+        mask_arr.extend([False] * (len(df_reset) - len(mask_arr)))
+
+    def _estilo_linha(row: pd.Series) -> list[str]:
+        if mask_arr[row.name]:
+            return [
+                "background-color: #dcfce7; color: #14532d; font-weight: 700;"
+            ] * len(row)
+        return [""] * len(row)
+
+    st.dataframe(
+        df_reset.style.apply(_estilo_linha, axis=1),
+        use_container_width=True,
+        hide_index=True,
+    )
+
+
 def renderizar_seletor_tipo_lado_a_lado(seq: int) -> str:
     chave_tipo = f"lanc_tipo_valor_{seq}"
     if chave_tipo not in st.session_state:
@@ -2833,6 +2919,9 @@ def main() -> None:
                                 divergentes = comp_op[comp_op["status"] == "DIVERGENTE"]
                                 if not divergentes.empty:
                                     st.markdown("### Detalhes dos dias DIVERGENTE (clique para abrir)")
+                                    st.caption(
+                                        "Linhas destacadas a **verde claro e negrito** existem apenas num dos lados (PDF ou Sistema) para o mesmo tipo e valor."
+                                    )
                                     chave_div_ativa = "conf_dia_divergente_ativo"
                                     dias_div_lista = divergentes["data"].tolist()
 
@@ -2878,53 +2967,62 @@ def main() -> None:
                                                 formatar_moeda(float(row_div["dif_liq"])),
                                             )
 
+                                            df_pdf_dia = df_pdf[df_pdf["data_dt"] == dt_ref].copy()
+                                            if df_sis.empty or "data_dt" not in df_sis.columns:
+                                                df_sis_dia = pd.DataFrame()
+                                            else:
+                                                df_sis_dia = df_sis[df_sis["data_dt"] == dt_ref].copy()
+
+                                            mask_pdf_excl, mask_sis_excl = _marcar_linhas_exclusivas(
+                                                df_pdf_dia,
+                                                df_sis_dia,
+                                                col_tipo_a="tipo",
+                                                col_val_a="valor",
+                                                col_tipo_b="_tipo",
+                                                col_val_b="_val",
+                                                tol_valor=tol_valor,
+                                            )
+
                                             col_pdf_d, col_sis_d = st.columns(2)
                                             with col_pdf_d:
                                                 st.markdown("**PDF (sem transferências)**")
-                                                df_pdf_dia = df_pdf[df_pdf["data_dt"] == dt_ref]
                                                 if df_pdf_dia.empty:
                                                     st.info("Sem linhas no PDF para este dia.")
                                                 else:
-                                                    st.dataframe(
-                                                        formatar_df_br(
-                                                            df_pdf_dia[
-                                                                ["tipo", "referencia", "forma", "valor"]
-                                                            ]
-                                                        ),
-                                                        use_container_width=True,
-                                                        hide_index=True,
+                                                    df_pdf_fmt = formatar_df_br(
+                                                        df_pdf_dia[
+                                                            ["tipo", "referencia", "forma", "valor"]
+                                                        ]
+                                                    )
+                                                    renderizar_tabela_destaque_exclusivos(
+                                                        df_pdf_fmt, mask_pdf_excl
                                                     )
                                             with col_sis_d:
                                                 st.markdown("**Sistema**")
-                                                if df_sis.empty or "data_dt" not in df_sis.columns:
+                                                if df_sis_dia.empty:
                                                     st.info("Sem lançamentos no sistema para este dia.")
                                                 else:
-                                                    df_sis_dia = df_sis[df_sis["data_dt"] == dt_ref]
-                                                    if df_sis_dia.empty:
-                                                        st.info("Sem lançamentos no sistema para este dia.")
-                                                    else:
-                                                        cols_s_dia = [
-                                                            c
-                                                            for c in (
-                                                                "id",
-                                                                "tipo",
-                                                                "origem",
-                                                                "_aluna_norm",
-                                                                "categoria",
-                                                                "descricao",
-                                                                "valor",
-                                                            )
-                                                            if c in df_sis_dia.columns
-                                                        ]
-                                                        st.dataframe(
-                                                            formatar_df_br(
-                                                                df_sis_dia[cols_s_dia].rename(
-                                                                    columns={"_aluna_norm": "aluna"}
-                                                                )
-                                                            ),
-                                                            use_container_width=True,
-                                                            hide_index=True,
+                                                    cols_s_dia = [
+                                                        c
+                                                        for c in (
+                                                            "id",
+                                                            "tipo",
+                                                            "origem",
+                                                            "_aluna_norm",
+                                                            "categoria",
+                                                            "descricao",
+                                                            "valor",
                                                         )
+                                                        if c in df_sis_dia.columns
+                                                    ]
+                                                    df_sis_fmt = formatar_df_br(
+                                                        df_sis_dia[cols_s_dia].rename(
+                                                            columns={"_aluna_norm": "aluna"}
+                                                        )
+                                                    )
+                                                    renderizar_tabela_destaque_exclusivos(
+                                                        df_sis_fmt, mask_sis_excl
+                                                    )
 
                             with st.expander("Diagnóstico de linhas operacionais do PDF"):
                                 st.caption(f"PDF operacionais: {len(df_pdf)}")
