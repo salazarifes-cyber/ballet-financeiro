@@ -32,10 +32,11 @@ try:
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4, landscape
     from reportlab.lib.styles import getSampleStyleSheet
+    from reportlab.pdfgen import canvas as _rl_canvas
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 except Exception:
     colors = None
-    A4 = landscape = getSampleStyleSheet = None
+    A4 = landscape = getSampleStyleSheet = _rl_canvas = None
     Paragraph = SimpleDocTemplate = Spacer = Table = TableStyle = None
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
@@ -868,7 +869,7 @@ def renderizar_tabela_com_id_link(
             s = str(val or "").strip().upper()
             if s in {"OK", "PAGO"}:
                 return "background-color: #dcfce7; color: #166534; font-weight: 700;"
-            if s in {"ERRO", "VENCIDO"}:
+            if s in {"ERRO", "VENCIDO", "CANCELADO"}:
                 return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
             if s in {"LANÇADO", "LANCADO", "PENDENTE"}:
                 return "background-color: #fce7f3; color: #831843; font-weight: 700;"
@@ -1127,6 +1128,10 @@ def sincronizar_cobranca_asaas(sb: Client, cobranca: dict, usuario_atual: str) -
         return False, "Cobrança sem gateway_id."
 
     resp = requests.get(f"{base_url}/payments/{gateway_id}", headers=_asaas_headers(api_key), timeout=20)
+    if resp.status_code == 404:
+        cob_id = int(cobranca["id"])
+        sb.table("cobrancas").update({"status": "CANCELADO"}).eq("id", cob_id).execute()
+        return True, f"Cobrança #{cob_id} não existe mais no Asaas; marcada como CANCELADO."
     if resp.status_code >= 400:
         return False, f"Asaas ({resp.status_code}): {resp.text[:200]}"
     pay = resp.json()
@@ -1186,9 +1191,63 @@ def cancelar_cobranca_asaas(sb: Client, cobranca: dict, usuario_atual: str) -> t
         if resp.status_code >= 400 and resp.status_code != 404:
             return False, f"Asaas ({resp.status_code}): {resp.text[:200]}"
     cob_id = int(cobranca["id"])
-    sb.table("cobrancas").update({"status": "CANCELADO"}).eq("id", cob_id).execute()
+    upd = sb.table("cobrancas").update({"status": "CANCELADO"}).eq("id", cob_id).execute()
+    if not upd.data:
+        return False, f"Cobrança #{cob_id} não foi atualizada no Supabase (verifique permissões/RLS de UPDATE)."
     registrar_auditoria(sb, None, f"Cobrança #{cob_id} — {cobranca.get('aluna_nome')}", "CANCELAR_COBRANCA", usuario_atual, gateway_id or "-")
     return True, f"Cobrança #{cob_id} cancelada."
+
+
+def gerar_pdf_cobranca_com_marca_dagua(cobranca: dict) -> bytes:
+    status = texto_limpo_ou_vazio(cobranca.get("status")).upper() or "PENDENTE"
+    valor_num = float(pd.to_numeric(cobranca.get("valor"), errors="coerce") or 0.0)
+    campos = [
+        ("ID", texto_limpo_ou_vazio(cobranca.get("id")) or "-"),
+        ("Aluna", texto_limpo_ou_vazio(cobranca.get("aluna_nome")) or "-"),
+        ("Competência", texto_limpo_ou_vazio(cobranca.get("competencia")) or "-"),
+        ("Vencimento", texto_limpo_ou_vazio(cobranca.get("vencimento")) or "-"),
+        ("Valor", formatar_moeda(valor_num)),
+        ("Gateway / ID", f"{texto_limpo_ou_vazio(cobranca.get('gateway')) or 'ASAAS'} — {texto_limpo_ou_vazio(cobranca.get('gateway_id')) or '-'}"),
+        ("Linha digitável", texto_limpo_ou_vazio(cobranca.get("linha_digitavel")) or "-"),
+        ("Status", status),
+    ]
+
+    if _rl_canvas is None:
+        linhas = [f"{r}: {v}" for r, v in campos]
+        if status == "CANCELADO":
+            linhas.insert(0, "=== CANCELADO ===")
+        return _pdf_fallback_simples("Comprovante de Cobrança", TITULO_APP, pd.DataFrame({"detalhe": linhas}))
+
+    buf = io.BytesIO()
+    c = _rl_canvas.Canvas(buf, pagesize=A4)
+    largura, altura = A4
+
+    c.setFont("Helvetica-Bold", 16)
+    c.drawString(40, altura - 60, "Comprovante de Cobrança — Ballet Pollydiana Salazar")
+    c.setFont("Helvetica", 10)
+    c.drawString(40, altura - 78, f"Emitido em {datetime.now().strftime('%d/%m/%Y %H:%M')}")
+
+    y = altura - 118
+    for rotulo, valor in campos:
+        c.setFont("Helvetica-Bold", 11)
+        c.drawString(40, y, f"{rotulo}:")
+        c.setFont("Helvetica", 11)
+        c.drawString(165, y, str(valor)[:85])
+        y -= 26
+
+    if status == "CANCELADO":
+        c.saveState()
+        c.setFont("Helvetica-Bold", 78)
+        c.setFillColorRGB(0.82, 0.15, 0.25, alpha=0.28)
+        c.translate(largura / 2, altura / 2)
+        c.rotate(35)
+        c.drawCentredString(0, 0, "CANCELADO")
+        c.restoreState()
+
+    c.showPage()
+    c.save()
+    buf.seek(0)
+    return buf.getvalue()
 
 
 def inserir_transferencia_manual_admin(
@@ -2645,25 +2704,29 @@ def renderizar_pagina_cobrancas(sb: Client, df_alunas: pd.DataFrame, usuario_atu
     m1.metric("Pendentes", int((df_cob_copy["_st"] == "PENDENTE").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "PENDENTE", "_val"].sum())))
     m2.metric("Pagos", int((df_cob_copy["_st"] == "PAGO").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "PAGO", "_val"].sum())))
     m3.metric("Vencidos", int((df_cob_copy["_st"] == "VENCIDO").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "VENCIDO", "_val"].sum())))
-    m4.metric("Cancelados", int((df_cob_copy["_st"] == "CANCELADO").sum()))
+    m4.metric("Cancelados", int((df_cob_copy["_st"] == "CANCELADO").sum()), formatar_moeda(float(df_cob_copy.loc[df_cob_copy["_st"] == "CANCELADO", "_val"].sum())))
 
     st_filtro = st.selectbox("Filtrar status", ["Todos"] + STATUS_COBRANCA, key="cob_filtro_status")
-    df_view = df_cob_copy.drop(columns=["_val", "_st"])
+    df_view = df_cob_copy.copy()
     if st_filtro != "Todos":
-        df_view = df_view[limpar_serie_texto_vazio(df_view["status"]).str.upper() == st_filtro].copy()
+        df_view = df_view[df_view["_st"] == st_filtro].copy()
+
+    st.caption(f"Total filtrado ({st_filtro}): **{len(df_view)}** cobrança(s) — **{formatar_moeda(float(df_view['_val'].sum()))}**")
+    df_view_tabela = df_view.drop(columns=["_val", "_st"])
 
     renderizar_tabela_com_id_link(
-        df_view,
+        df_view_tabela,
         pagina_destino="Cobranças",
         ocultar_colunas=COLUNAS_OCULTAS_TELA,
         col_nome_filtro="aluna_nome",
     )
 
-    if "id" in df_view.columns and not df_view.empty:
-        ids = df_view["id"].dropna().astype(int).tolist()
-        c_id, c_sync, c_canc = st.columns([1.4, 1.0, 1.0])
+    if "id" in df_view_tabela.columns and not df_view_tabela.empty:
+        ids = df_view_tabela["id"].dropna().astype(int).tolist()
+        c_id, c_sync, c_canc, c_pdf = st.columns([1.3, 1.0, 1.0, 1.1])
         id_sel = c_id.selectbox("Selecionar cobrança (ID)", ids, key="cob_sel_id")
-        cob_row = df_view[df_view["id"] == id_sel].iloc[0].to_dict()
+        cob_row = df_view_tabela[df_view_tabela["id"] == id_sel].iloc[0].to_dict()
+        status_row = texto_limpo_ou_vazio(cob_row.get("status")).upper()
         if c_sync.button("Sincronizar / Baixar", type="primary", disabled=not ok_api, use_container_width=True, key="btn_sync_cob"):
             ok_s, msg_s = sincronizar_cobranca_asaas(sb, cob_row, usuario_atual)
             if ok_s:
@@ -2671,13 +2734,22 @@ def renderizar_pagina_cobrancas(sb: Client, df_alunas: pd.DataFrame, usuario_atu
                 st.rerun()
             else:
                 st.error(msg_s)
-        if c_canc.button("Cancelar cobrança", use_container_width=True, key="btn_canc_cob"):
+        if c_canc.button("Cancelar cobrança", disabled=(status_row == "CANCELADO"), use_container_width=True, key="btn_canc_cob"):
             ok_c, msg_c = cancelar_cobranca_asaas(sb, cob_row, usuario_atual)
             if ok_c:
                 st.success(msg_c)
                 st.rerun()
             else:
                 st.error(msg_c)
+        pdf_cob = gerar_pdf_cobranca_com_marca_dagua(cob_row)
+        c_pdf.download_button(
+            "PDF / Imprimir",
+            data=pdf_cob,
+            file_name=f"cobranca_{id_sel}_{status_row.lower() or 'recibo'}.pdf",
+            mime="application/pdf",
+            use_container_width=True,
+            key=f"btn_pdf_cob_{id_sel}",
+        )
 
 
 def renderizar_pagina_categorias(
