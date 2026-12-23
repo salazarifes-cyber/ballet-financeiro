@@ -1767,6 +1767,7 @@ def main() -> None:
                 "CARTAO_DEBITO",
                 "BOLETO",
                 "TRANSFERENCIA",
+                "SISTEMA",
                 "OUTROS",
             ]
 
