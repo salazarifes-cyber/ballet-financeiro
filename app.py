@@ -40,7 +40,7 @@ ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
 TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
-VALORES_INVALIDOS_ALUNA = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>"}
+VALORES_NULOS_TEXTO = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>", "nat", "NaT"}
 CATEGORIA_TRANSF_SISBANK = "TRANSFERENCIA_SISBANK"
 COLUNAS_OCULTAS_TELA = {
     "responsavel_aluna",
@@ -128,6 +128,20 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def texto_limpo_ou_vazio(valor: object) -> str:
+    if valor is None:
+        return ""
+    if isinstance(valor, float) and np.isnan(valor):
+        return ""
+    txt = str(valor).strip()
+    return "" if txt in VALORES_NULOS_TEXTO else txt
+
+
+def limpar_serie_texto_vazio(serie: pd.Series) -> pd.Series:
+    limpa = serie.where(serie.notna(), other="").astype(str).str.strip()
+    return limpa.where(~limpa.isin(VALORES_NULOS_TEXTO), other="")
 
 
 def validar_senha_regra(senha: str) -> tuple[bool, str]:
@@ -442,11 +456,6 @@ def parse_datas_seguro(serie: pd.Series) -> pd.Series:
     return dt
 
 
-def normalizar_aluna_serie(serie: pd.Series, fallback: str = "Outro") -> pd.Series:
-    limpa = serie.where(serie.notna(), other=fallback).astype(str).str.strip()
-    return limpa.where(~limpa.isin(VALORES_INVALIDOS_ALUNA), other=fallback)
-
-
 def formatar_moeda(valor: float) -> str:
     return f"R$ {float(valor or 0.0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
@@ -478,30 +487,35 @@ def formatar_df_br(
     if df.empty:
         return df
     out = df.copy()
-    if "aluna" in out.columns:
-        out["aluna"] = normalizar_aluna_serie(out["aluna"], fallback="Outro")
     for col in out.columns:
         col_low = col.lower()
         if "alterado_em" in col_low or "criado_em" in col_low or "decidido_em" in col_low:
             parsed = pd.to_datetime(out[col], errors="coerce")
+            out[col] = out[col].astype(object)
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y %H:%M:%S")
+            out.loc[~mask, col] = ""
         elif "data" in col_low:
             parsed = parse_datas_seguro(out[col])
+            out[col] = out[col].astype(object)
             mask = parsed.notna()
             if mask.any():
                 out.loc[mask, col] = parsed.loc[mask].dt.strftime("%d/%m/%Y")
+            out.loc[~mask, col] = limpar_serie_texto_vazio(out[col]).loc[~mask]
         elif formatar_moeda_cols and (
             col_low == "valor"
             or col_low.startswith(("valor_", "ent_", "sai_", "dif_", "transf_", "saldo_", "total_"))
             or col in {"Entradas", "Saídas", "Diferença (Saldo do Dia)", "Saldo Acumulado"}
         ):
             nums = pd.to_numeric(out[col], errors="coerce")
+            out[col] = out[col].astype(object)
             mask = nums.notna()
             if mask.any():
-                out[col] = out[col].astype(object)
                 out.loc[mask, col] = nums.loc[mask].map(formatar_moeda)
+            out.loc[~mask, col] = ""
+        else:
+            out[col] = limpar_serie_texto_vazio(out[col])
     if ocultar_colunas:
         cols_drop = [c for c in out.columns if c in ocultar_colunas]
         if cols_drop:
@@ -567,7 +581,7 @@ def inserir_transferencia_manual_admin(
     if val_limpo <= 0:
         return False, "Informe um valor maior que R$ 0,00.", None
     dt_br = datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
-    desc_final = descricao_perna.strip() or f"Transferência SisBank ({tipo_norm.lower()}) — {dt_br}"
+    desc_final = texto_limpo_ou_vazio(descricao_perna) or f"Transferência SisBank ({tipo_norm.lower()}) — {dt_br}"
     payload = {
         "data": data_iso,
         "tipo": tipo_norm,
@@ -619,8 +633,8 @@ def construir_resumos_fluxo(df_lancamentos: pd.DataFrame) -> dict[str, pd.DataFr
 
     df = df_lancamentos.copy()
     df["_dt"] = parse_datas_seguro(df.get("data", pd.Series("", index=df.index)))
-    df["_tipo"] = df.get("tipo", pd.Series("", index=df.index)).fillna("").astype(str).str.upper().str.strip()
-    df["_cat"] = df.get("categoria", pd.Series("", index=df.index)).fillna("").astype(str).str.upper().str.strip()
+    df["_tipo"] = limpar_serie_texto_vazio(df.get("tipo", pd.Series("", index=df.index))).str.upper()
+    df["_cat"] = limpar_serie_texto_vazio(df.get("categoria", pd.Series("", index=df.index))).str.upper()
     df["_val"] = pd.to_numeric(df.get("valor", 0), errors="coerce").fillna(0.0).abs()
     df = df[(df["_dt"].notna()) & (df["_cat"] != CATEGORIA_TRANSF_SISBANK)].copy()
     if df.empty:
@@ -665,8 +679,8 @@ def construir_fluxo_caixa_completo(df_lancamentos: pd.DataFrame) -> pd.DataFrame
         return pd.DataFrame()
     df = df_lancamentos.copy()
     df["_dt"] = parse_datas_seguro(df.get("data", pd.Series("", index=df.index)))
-    df["_tipo"] = df.get("tipo", pd.Series("", index=df.index)).fillna("").astype(str).str.upper().str.strip()
-    df["_cat"] = df.get("categoria", pd.Series("", index=df.index)).fillna("").astype(str).str.upper().str.strip()
+    df["_tipo"] = limpar_serie_texto_vazio(df.get("tipo", pd.Series("", index=df.index))).str.upper()
+    df["_cat"] = limpar_serie_texto_vazio(df.get("categoria", pd.Series("", index=df.index))).str.upper()
     df["_val"] = pd.to_numeric(df.get("valor", 0), errors="coerce").fillna(0.0).abs()
     df_op = df[(df["_dt"].notna()) & (df["_cat"] != CATEGORIA_TRANSF_SISBANK)].copy()
     if df_op.empty:
@@ -713,15 +727,14 @@ def gerar_excel_relatorios(abas: dict[str, pd.DataFrame]) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         for nome_aba, df in abas.items():
             safe_name = nome_aba[:31] or "Relatorio"
-            (df if not df.empty else pd.DataFrame({"aviso": ["Sem dados"]})).to_excel(
-                writer, sheet_name=safe_name, index=False
-            )
+            df_out = formatar_df_br(df, formatar_moeda_cols=False) if not df.empty else pd.DataFrame({"aviso": ["Sem dados"]})
+            df_out.to_excel(writer, sheet_name=safe_name, index=False)
     buf.seek(0)
     return buf.getvalue()
 
 
 def _escape_pdf_text(txt: str) -> str:
-    limpo = unicodedata.normalize("NFKD", str(txt or ""))
+    limpo = unicodedata.normalize("NFKD", texto_limpo_ou_vazio(txt))
     limpo = "".join(ch for ch in limpo if not unicodedata.combining(ch))
     limpo = limpo.encode("latin-1", errors="replace").decode("latin-1")
     return limpo.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
@@ -1299,9 +1312,9 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     df_base = df_lancamentos.copy()
     df_base["_dt"] = parse_datas_seguro(df_base.get("data", pd.Series("", index=df_base.index)))
     df_base["_val"] = pd.to_numeric(df_base.get("valor"), errors="coerce").fillna(0.0).abs()
-    df_base["_tipo"] = df_base.get("tipo", pd.Series("", index=df_base.index)).fillna("").astype(str).str.upper().str.strip()
-    df_base["_cat"] = df_base.get("categoria", pd.Series("", index=df_base.index)).fillna("").astype(str).str.upper().str.strip()
-    df_base["_origem"] = df_base.get("origem", pd.Series("", index=df_base.index)).fillna("").astype(str).str.strip()
+    df_base["_tipo"] = limpar_serie_texto_vazio(df_base.get("tipo", pd.Series("", index=df_base.index))).str.upper()
+    df_base["_cat"] = limpar_serie_texto_vazio(df_base.get("categoria", pd.Series("", index=df_base.index))).str.upper()
+    df_base["_origem"] = limpar_serie_texto_vazio(df_base.get("origem", pd.Series("", index=df_base.index)))
 
     meses_disp = sorted(
         {d.strftime("%m/%Y") for d in df_base["_dt"].dropna()},
@@ -1445,12 +1458,12 @@ def renderizar_pagina_lancamentos(
     st.subheader("Lançamentos")
 
     lista_alunas = (
-        sorted(df_alunas["nome"].dropna().astype(str).unique().tolist())
+        sorted({n for n in limpar_serie_texto_vazio(df_alunas["nome"]).tolist() if n})
         if (not df_alunas.empty and "nome" in df_alunas.columns)
         else []
     )
     lista_cats = (
-        sorted(df_categorias["nome"].dropna().astype(str).unique().tolist())
+        sorted({c for c in limpar_serie_texto_vazio(df_categorias["nome"]).tolist() if c})
         if (not df_categorias.empty and "nome" in df_categorias.columns)
         else []
     )
@@ -1539,14 +1552,15 @@ def renderizar_pagina_lancamentos(
             if valor_l <= 0:
                 st.warning("Informe um valor maior que R$ 0,00.")
                 return
+            desc_limpa = texto_limpo_ou_vazio(desc_l)
             payload = {
                 "data": dt_l.strftime("%Y-%m-%d"),
                 "tipo": tipo_l,
                 "origem": origem_l,
                 "forma_pagamento": forma_l,
-                "aluna": aluna_sel or None,
-                "categoria": cat_sel or None,
-                "descricao": desc_l.strip() or None,
+                "aluna": texto_limpo_ou_vazio(aluna_sel) or None,
+                "categoria": texto_limpo_ou_vazio(cat_sel) or None,
+                "descricao": desc_limpa or None,
                 "valor": float(valor_l),
                 "conferencia": "LANÇADO",
             }
@@ -1558,70 +1572,111 @@ def renderizar_pagina_lancamentos(
                 f"{tipo_l} {formatar_moeda(valor_l)} — {aluna_sel or cat_sel or 'Sem ref.'}",
                 "CRIAR",
                 usuario_atual,
-                f"{origem_l}/{forma_l} | {desc_l.strip() or '-'}",
+                f"{origem_l}/{forma_l} | {desc_limpa or '-'}",
             )
             st.success("Lançamento guardado.")
             st.rerun()
 
     elif modo_atual == "editar":
         st.markdown("### Editar / Excluir por ID")
-        renderizar_tabela_lancamentos(df_lancamentos)
-        if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-            ids = df_lancamentos["id"].dropna().astype(int).tolist()
-            id_sel = st.selectbox("ID do lançamento", ids, key="sel_id_lanc_edit")
-            row_sel = df_lancamentos[df_lancamentos["id"] == id_sel].iloc[0]
+        if df_lancamentos.empty or "id" not in df_lancamentos.columns:
+            st.info("Sem lançamentos para editar.")
+            return
 
-            with st.form("form_editar_lancamento_layout"):
-                c1, c2, c3 = st.columns(3)
-                valor_e = c1.number_input(
-                    "Valor (R$)",
-                    value=float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0),
-                    step=10.0,
-                    format="%.2f",
-                )
-                conf_atual = str(row_sel.get("conferencia") or "LANÇADO").upper()
-                conf_e = c2.selectbox(
-                    "Conferência",
-                    OPCOES_CONFERENCIA,
-                    index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0,
-                )
-                desc_e = c3.text_input("Descrição", value=str(row_sel.get("descricao") or ""))
-                erro_e = (
-                    st.text_input("Descrição do erro (se ERRO)", value=str(row_sel.get("descricao_erro") or ""))
-                    if eh_admin
-                    else str(row_sel.get("descricao_erro") or "")
-                )
-                b_upd, b_del = st.columns(2)
-                guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
-                excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
+        df_base = df_lancamentos.copy()
+        df_base["_dt"] = parse_datas_seguro(df_base.get("data", pd.Series("", index=df_base.index)))
 
-            if guardar_ed:
-                upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_e.strip() or None}
-                if eh_admin:
-                    upd["descricao_erro"] = erro_e.strip() or None
-                sb.table("lancamentos").update(upd).eq("id", int(id_sel)).execute()
-                registrar_auditoria(
-                    sb,
-                    int(id_sel),
-                    f"Lançamento #{id_sel}",
-                    "EDITAR",
-                    usuario_atual,
-                    f"conf={conf_e}, valor={valor_e}",
-                )
-                st.success("Lançamento atualizado.")
-                st.rerun()
-            if excluir_ed:
-                sb.table("lancamentos").delete().eq("id", int(id_sel)).execute()
-                registrar_auditoria(
-                    sb,
-                    int(id_sel),
-                    f"Lançamento #{id_sel}",
-                    "EXCLUIR",
-                    usuario_atual,
-                    "Removido pelo admin",
-                )
-                st.success("Lançamento excluído.")
-                st.rerun()
+        meses_disp = sorted(
+            {d.strftime("%m/%Y") for d in df_base["_dt"].dropna()},
+            key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
+            reverse=True,
+        )
+        datas_disp = sorted(
+            {d.strftime("%d/%m/%Y") for d in df_base["_dt"].dropna()},
+            key=lambda x: tuple(reversed(x.split("/"))),
+            reverse=True,
+        )
+
+        f1, f2, f3 = st.columns([1.2, 1.2, 1.4])
+        modo_filtro = f1.selectbox("Filtrar por", ["Todos", "Mês", "Data"], key="edit_filtro_modo")
+        df_view = df_base.copy()
+        if modo_filtro == "Mês":
+            mes_f = f2.selectbox("Mês", meses_disp or [""], key="edit_filtro_mes")
+            if mes_f:
+                df_view = df_base[df_base["_dt"].dt.strftime("%m/%Y") == mes_f].copy()
+        elif modo_filtro == "Data":
+            data_f = f2.selectbox("Data", datas_disp or [""], key="edit_filtro_data")
+            if data_f:
+                df_view = df_base[df_base["_dt"].dt.strftime("%d/%m/%Y") == data_f].copy()
+        else:
+            f2.empty()
+
+        ids = df_view["id"].dropna().astype(int).tolist()
+        with f3:
+            id_sel = st.selectbox("ID do lançamento", ids if ids else [], key="sel_id_lanc_edit")
+
+        renderizar_tabela_lancamentos(df_view.drop(columns=["_dt"], errors="ignore"))
+
+        if not ids or id_sel is None:
+            st.info("Nenhum lançamento encontrado para o filtro selecionado.")
+            return
+
+        row_sel = df_view[df_view["id"] == id_sel].iloc[0]
+        desc_atual = texto_limpo_ou_vazio(row_sel.get("descricao"))
+        erro_atual = texto_limpo_ou_vazio(row_sel.get("descricao_erro"))
+
+        with st.form(f"form_editar_lancamento_{id_sel}"):
+            c1, c2, c3 = st.columns(3)
+            valor_e = c1.number_input(
+                "Valor (R$)",
+                value=float(pd.to_numeric(row_sel.get("valor"), errors="coerce") or 0.0),
+                step=10.0,
+                format="%.2f",
+            )
+            conf_atual = texto_limpo_ou_vazio(row_sel.get("conferencia")).upper() or "LANÇADO"
+            conf_e = c2.selectbox(
+                "Conferência",
+                OPCOES_CONFERENCIA,
+                index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0,
+            )
+            desc_e = c3.text_input("Descrição", value=desc_atual, placeholder="")
+            erro_e = (
+                st.text_input("Descrição do erro (se ERRO)", value=erro_atual, placeholder="")
+                if eh_admin
+                else erro_atual
+            )
+            b_upd, b_del = st.columns(2)
+            guardar_ed = b_upd.form_submit_button("Atualizar", type="primary")
+            excluir_ed = b_del.form_submit_button("Excluir") if eh_admin else False
+
+        if guardar_ed:
+            desc_save = texto_limpo_ou_vazio(desc_e)
+            upd = {"valor": float(valor_e), "conferencia": conf_e, "descricao": desc_save or None}
+            if eh_admin:
+                upd["descricao_erro"] = texto_limpo_ou_vazio(erro_e) or None
+            sb.table("lancamentos").update(upd).eq("id", int(id_sel)).execute()
+            registrar_auditoria(
+                sb,
+                int(id_sel),
+                f"Lançamento #{id_sel}",
+                "EDITAR",
+                usuario_atual,
+                f"conf={conf_e}, valor={valor_e}",
+            )
+            st.success("Lançamento atualizado.")
+            st.rerun()
+        if excluir_ed:
+            sb.table("lancamentos").delete().eq("id", int(id_sel)).execute()
+            registrar_auditoria(
+                sb,
+                int(id_sel),
+                f"Lançamento #{id_sel}",
+                "EXCLUIR",
+                usuario_atual,
+                "Removido pelo admin",
+            )
+            st.success("Lançamento excluído.")
+            st.rerun()
 
     else:
         st.markdown("### Histórico de modificações")
@@ -1635,12 +1690,14 @@ def renderizar_pagina_lancamentos(
 def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual: str) -> None:
     st.subheader("Alunas")
     with st.form("form_inserir_aluna"):
-        nome_a = st.text_input("Nome da aluna")
-        resp_a = st.text_input("Responsável (opcional)")
+        nome_a = st.text_input("Nome da aluna", placeholder="")
+        resp_a = st.text_input("Responsável (opcional)", placeholder="")
         ok_a = st.form_submit_button("Adicionar aluna", type="primary")
-    if ok_a and nome_a.strip():
-        sb.table("alunas").insert({"nome": nome_a.strip(), "responsavel": resp_a.strip() or None}).execute()
-        registrar_auditoria(sb, None, nome_a.strip(), "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
+    if ok_a and texto_limpo_ou_vazio(nome_a):
+        sb.table("alunas").insert(
+            {"nome": texto_limpo_ou_vazio(nome_a), "responsavel": texto_limpo_ou_vazio(resp_a) or None}
+        ).execute()
+        registrar_auditoria(sb, None, texto_limpo_ou_vazio(nome_a), "CRIAR_ALUNA", usuario_atual, "Cadastro de aluna")
         st.success("Aluna adicionada.")
         st.rerun()
     st.dataframe(formatar_df_br(df_alunas), use_container_width=True, hide_index=True)
@@ -1649,12 +1706,12 @@ def renderizar_pagina_alunas(sb: Client, df_alunas: pd.DataFrame, usuario_atual:
 def renderizar_pagina_categorias(sb: Client, df_categorias: pd.DataFrame, usuario_atual: str) -> None:
     st.subheader("Categorias")
     with st.form("form_inserir_categoria"):
-        nome_c = st.text_input("Nome da categoria")
+        nome_c = st.text_input("Nome da categoria", placeholder="")
         tipo_c = st.selectbox("Tipo padrão", ["ENTRADA", "SAIDA", "AMBOS"])
         ok_c = st.form_submit_button("Adicionar categoria", type="primary")
-    if ok_c and nome_c.strip():
-        sb.table("categorias").insert({"nome": nome_c.strip(), "tipo": tipo_c}).execute()
-        registrar_auditoria(sb, None, nome_c.strip(), "CRIAR_CATEGORIA", usuario_atual, tipo_c)
+    if ok_c and texto_limpo_ou_vazio(nome_c):
+        sb.table("categorias").insert({"nome": texto_limpo_ou_vazio(nome_c), "tipo": tipo_c}).execute()
+        registrar_auditoria(sb, None, texto_limpo_ou_vazio(nome_c), "CRIAR_CATEGORIA", usuario_atual, tipo_c)
         st.success("Categoria adicionada.")
         st.rerun()
     st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
@@ -1672,7 +1729,7 @@ def renderizar_pagina_transferencias_admin(sb: Client, df_lancamentos: pd.DataFr
         perna_transf = st.radio("Tipo da transferência", ["ENTRADA", "SAIDA"], horizontal=True, key="admin_transf_perna")
     with col_v:
         valor_transf = st.number_input("Valor da transferência (R$)", min_value=0.0, step=10.0, format="%.2f", value=0.0, key="admin_transf_valor_manual")
-    desc_transf = st.text_input("Descrição (opcional)", key="admin_transf_desc")
+    desc_transf = st.text_input("Descrição (opcional)", placeholder="", key="admin_transf_desc")
     if st.button("Lançar transferência", type="primary", key="btn_admin_gerar_transf"):
         ok, msg, _ = inserir_transferencia_manual_admin(sb, data_transf.strftime("%Y-%m-%d"), perna_transf, float(valor_transf), desc_transf, usuario_atual)
         if ok:
@@ -1790,10 +1847,10 @@ def main() -> None:
                     if not df_sis.empty:
                         df_sis["data_dt"] = parse_datas_seguro(df_sis.get("data", pd.Series("", index=df_sis.index)))
                         df_sis = filtrar_df_por_periodo_conf(df_sis, "data_dt", modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int)
-                        cat_u = df_sis.get("categoria", pd.Series("", index=df_sis.index)).fillna("").astype(str).str.upper().str.strip()
+                        cat_u = limpar_serie_texto_vazio(df_sis.get("categoria", pd.Series("", index=df_sis.index))).str.upper()
                         df_sis = df_sis[cat_u != CATEGORIA_TRANSF_SISBANK].copy()
                         df_sis["_val"] = pd.to_numeric(df_sis.get("valor"), errors="coerce").fillna(0.0).abs()
-                        df_sis["_tipo"] = df_sis.get("tipo", pd.Series("", index=df_sis.index)).fillna("").astype(str).str.upper().str.strip()
+                        df_sis["_tipo"] = limpar_serie_texto_vazio(df_sis.get("tipo", pd.Series("", index=df_sis.index))).str.upper()
                         ent_sis = df_sis[df_sis["_tipo"] == "ENTRADA"].groupby("data_dt")["_val"].sum()
                         sai_sis = df_sis[df_sis["_tipo"] == "SAIDA"].groupby("data_dt")["_val"].sum()
                         df_sis_d = pd.DataFrame({"ent_sis": ent_sis, "sai_sis": sai_sis}).fillna(0.0).reset_index()
