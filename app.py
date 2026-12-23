@@ -715,7 +715,6 @@ def parse_pagamento_por_dia_pdf(uploaded_file) -> pd.DataFrame:
             numero = m_num.group(1) if m_num else ""
             forma_aluno = cauda[: m_num.start()].strip() if m_num else cauda
 
-            # Ignora qualquer linha que contenha "transf" / "transferência"
             if _tem_transf(f"{ref_inicial} {forma_aluno}"):
                 continue
 
@@ -767,26 +766,6 @@ def renderizar_seletor_tipo_lado_a_lado(seq: int) -> str:
     if chave_tipo not in st.session_state:
         st.session_state[chave_tipo] = "ENTRADA"
     tipo_atual = st.session_state[chave_tipo]
-
-    st.markdown(
-        """
-        <style>
-        div[data-testid="stHorizontalBlock"] button[kind="secondary"].tipo-btn-entrada {
-            border: 2px solid #16a34a;
-            background-color: #dcfce7;
-            color: #14532d;
-            font-weight: 700;
-        }
-        div[data-testid="stHorizontalBlock"] button[kind="secondary"].tipo-btn-saida {
-            border: 2px solid #dc2626;
-            background-color: #fee2e2;
-            color: #7f1d1d;
-            font-weight: 700;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
-    )
 
     st.caption("Tipo")
     col_ent, col_sai = st.columns(2)
@@ -1832,407 +1811,440 @@ def main() -> None:
             ]
 
             seq = st.session_state["lanc_form_seq"]
+            st.session_state.setdefault("lanc_painel_ativo", None)
 
-            with st.expander("Novo lançamento", expanded=True):
-                aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
-                    label="Nome / Aluna",
-                    opcoes=nomes_alunas,
-                    key_select=f"lanc_aluna_select_{seq}",
-                    key_outros=f"lanc_aluna_outros_{seq}",
-                    placeholder_outros="Digite o nome (Outros)",
-                )
-
-                categoria_escolhida, cat_eh_outros = select_com_busca_e_outros(
-                    label="Categoria",
-                    opcoes=opcoes_categorias,
-                    key_select=f"lanc_cat_select_{seq}",
-                    key_outros=f"lanc_cat_outros_{seq}",
-                    placeholder_outros="Digite a categoria (Outros)",
-                )
-
-                col_t, col_o, col_p = st.columns(3)
-                with col_t:
-                    tipo_lanc = renderizar_seletor_tipo_lado_a_lado(seq)
-                with col_o:
-                    origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
+            col_p1, col_p2, col_p3 = st.columns(3)
+            paineis_lanc = [
+                ("novo", "➕ Novo lançamento", col_p1),
+                ("editar", "✏️ Editar / Excluir por ID", col_p2),
+                ("historico", "🕒 Histórico de modificações", col_p3),
+            ]
+            for chave_p, rotulo_p, col_p in paineis_lanc:
                 with col_p:
-                    forma_pgto = st.selectbox(
-                        "Forma de pagamento", formas_pgto, key=f"lanc_forma_{seq}"
+                    ativo = st.session_state["lanc_painel_ativo"] == chave_p
+                    if st.button(
+                        rotulo_p,
+                        key=f"btn_painel_lanc_{chave_p}",
+                        type="primary" if ativo else "secondary",
+                        use_container_width=True,
+                    ):
+                        st.session_state["lanc_painel_ativo"] = None if ativo else chave_p
+                        st.rerun()
+
+            painel_ativo = st.session_state["lanc_painel_ativo"]
+
+            if painel_ativo == "novo":
+                with st.container(border=True):
+                    st.markdown("#### Novo lançamento")
+                    aluna_escolhida, aluna_eh_outros = select_com_busca_e_outros(
+                        label="Nome / Aluna",
+                        opcoes=nomes_alunas,
+                        key_select=f"lanc_aluna_select_{seq}",
+                        key_outros=f"lanc_aluna_outros_{seq}",
+                        placeholder_outros="Digite o nome (Outros)",
                     )
 
-                descricao = st.text_input("Descrição", key=f"lanc_desc_{seq}")
-                valor = st.number_input(
-                    "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
-                )
+                    categoria_escolhida, cat_eh_outros = select_com_busca_e_outros(
+                        label="Categoria",
+                        opcoes=opcoes_categorias,
+                        key_select=f"lanc_cat_select_{seq}",
+                        key_outros=f"lanc_cat_outros_{seq}",
+                        placeholder_outros="Digite a categoria (Outros)",
+                    )
 
-                try:
-                    data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
-                except TypeError:
-                    data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
+                    col_t, col_o, col_p = st.columns(3)
+                    with col_t:
+                        tipo_lanc = renderizar_seletor_tipo_lado_a_lado(seq)
+                    with col_o:
+                        origem_lanc = st.selectbox("Origem", ["MANUAL", "SISBANK"], key=f"lanc_origem_{seq}")
+                    with col_p:
+                        forma_pgto = st.selectbox(
+                            "Forma de pagamento", formas_pgto, key=f"lanc_forma_{seq}"
+                        )
 
-                if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
-                    nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
-                    payload: dict[str, object] = {
-                        "data": data_ref.strftime("%Y-%m-%d"),
-                        "tipo": tipo_lanc,
-                        "origem": origem_lanc,
-                        "forma_pagamento": forma_pgto,
-                        "valor": float(valor),
-                        "conferencia": "LANÇADO",
-                    }
-                    if descricao.strip():
-                        payload["descricao"] = descricao.strip()
-
-                    if not aluna_eh_outros and nome_aluna_final in mapa_aluna_id:
-                        payload["aluna_id"] = mapa_aluna_id[nome_aluna_final]
-                    else:
-                        payload["aluna_nome_outros"] = nome_aluna_final
-
-                    if categoria_escolhida:
-                        if not cat_eh_outros and categoria_escolhida in mapa_cat_id:
-                            payload["categoria_id"] = mapa_cat_id[categoria_escolhida]
-                            payload["categoria"] = mapa_cat_nome_puro.get(
-                                categoria_escolhida, categoria_escolhida
-                            )
-                        else:
-                            payload["categoria_nome_outros"] = categoria_escolhida
-                            payload["categoria"] = categoria_escolhida
-                    else:
-                        payload["categoria"] = "Outro"
+                    descricao = st.text_input("Descrição", key=f"lanc_desc_{seq}")
+                    valor = st.number_input(
+                        "Valor (R$)", min_value=0.0, step=10.0, format="%.2f", key=f"lanc_valor_{seq}"
+                    )
 
                     try:
-                        resp_ins = sb.table("lancamentos").insert(payload).execute()
-                        novo_id = None
-                        if resp_ins.data and isinstance(resp_ins.data, list):
-                            novo_id = resp_ins.data[0].get("id")
-                        desc_snap = f" | {descricao.strip()}" if descricao.strip() else ""
-                        titulo_snap = (
-                            f"#{novo_id or '?'} — {data_ref.strftime('%d/%m/%Y')} | "
-                            f"{nome_aluna_final} | {tipo_lanc} | {formatar_moeda(float(valor))}{desc_snap}"
-                        )
-                        registrar_auditoria(
-                            sb=sb,
-                            lancamento_id=int(novo_id) if novo_id is not None else None,
-                            titulo_snapshot=titulo_snap,
-                            acao="CRIAR",
-                            usuario=usuario_atual,
-                            resumo_alteracoes=(
-                                f"Criado ({origem_lanc}, {forma_pgto}, "
-                                f"categoria={payload.get('categoria')})"
-                            ),
-                        )
-                        st.session_state["lanc_form_seq"] = seq + 1
-                        st.session_state["lanc_feedback"] = (
-                            f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')})."
-                        )
-                        st.cache_data.clear()
-                        st.rerun()
-                    except Exception as exc:
-                        st.error(f"Falha ao inserir: {exc}")
+                        data_ref = st.date_input("Data", format="DD/MM/YYYY", key=f"lanc_data_{seq}")
+                    except TypeError:
+                        data_ref = st.date_input("Data", key=f"lanc_data_{seq}")
 
-            if not df_lancamentos.empty and "id" in df_lancamentos.columns:
-                with st.expander("Editar ou excluir lançamento (pesquisa por ID)", expanded=False):
-                    mapa_lanc: dict[int, dict] = {}
-                    for _, row in df_lancamentos.iterrows():
-                        if pd.notna(row.get("id")):
-                            mapa_lanc[int(row["id"])] = row.to_dict()
+                    if st.button("Guardar lançamento", type="primary", key=f"btn_salvar_lanc_{seq}"):
+                        nome_aluna_final = normalizar_texto_aluna(aluna_escolhida, fallback="Outro")
+                        payload: dict[str, object] = {
+                            "data": data_ref.strftime("%Y-%m-%d"),
+                            "tipo": tipo_lanc,
+                            "origem": origem_lanc,
+                            "forma_pagamento": forma_pgto,
+                            "valor": float(valor),
+                            "conferencia": "LANÇADO",
+                        }
+                        if descricao.strip():
+                            payload["descricao"] = descricao.strip()
 
-                    col_id, col_limpar = st.columns([4, 1])
-                    with col_id:
-                        lanc_id_busca = int(
-                            st.number_input(
-                                "Digite o ID do lançamento (0 = em branco)",
-                                min_value=0,
-                                step=1,
-                                value=0,
-                                key="edit_lanc_id_input",
+                        if not aluna_eh_outros and nome_aluna_final in mapa_aluna_id:
+                            payload["aluna_id"] = mapa_aluna_id[nome_aluna_final]
+                        else:
+                            payload["aluna_nome_outros"] = nome_aluna_final
+
+                        if categoria_escolhida:
+                            if not cat_eh_outros and categoria_escolhida in mapa_cat_id:
+                                payload["categoria_id"] = mapa_cat_id[categoria_escolhida]
+                                payload["categoria"] = mapa_cat_nome_puro.get(
+                                    categoria_escolhida, categoria_escolhida
+                                )
+                            else:
+                                payload["categoria_nome_outros"] = categoria_escolhida
+                                payload["categoria"] = categoria_escolhida
+                        else:
+                            payload["categoria"] = "Outro"
+
+                        try:
+                            resp_ins = sb.table("lancamentos").insert(payload).execute()
+                            novo_id = None
+                            if resp_ins.data and isinstance(resp_ins.data, list):
+                                novo_id = resp_ins.data[0].get("id")
+                            desc_snap = f" | {descricao.strip()}" if descricao.strip() else ""
+                            titulo_snap = (
+                                f"#{novo_id or '?'} — {data_ref.strftime('%d/%m/%Y')} | "
+                                f"{nome_aluna_final} | {tipo_lanc} | {formatar_moeda(float(valor))}{desc_snap}"
                             )
-                        )
-                    with col_limpar:
-                        st.write("")
-                        st.write("")
-                        if st.button("Limpar", key="btn_limpar_edit_lanc"):
-                            st.session_state["edit_lanc_id_input"] = 0
+                            registrar_auditoria(
+                                sb=sb,
+                                lancamento_id=int(novo_id) if novo_id is not None else None,
+                                titulo_snapshot=titulo_snap,
+                                acao="CRIAR",
+                                usuario=usuario_atual,
+                                resumo_alteracoes=(
+                                    f"Criado ({origem_lanc}, {forma_pgto}, "
+                                    f"categoria={payload.get('categoria')})"
+                                ),
+                            )
+                            st.session_state["lanc_form_seq"] = seq + 1
+                            st.session_state["lanc_feedback"] = (
+                                f"Lançamento guardado ({data_ref.strftime('%d/%m/%Y')})."
+                            )
+                            st.cache_data.clear()
                             st.rerun()
+                        except Exception as exc:
+                            st.error(f"Falha ao inserir: {exc}")
 
-                    atual = mapa_lanc.get(lanc_id_busca) if lanc_id_busca > 0 else None
-                    if lanc_id_busca == 0:
-                        st.caption("Nenhum lançamento selecionado. Digite um ID para editar ou excluir.")
-                    elif not atual:
-                        st.info(f"Nenhum lançamento encontrado com o ID #{lanc_id_busca}.")
+            elif painel_ativo == "editar":
+                with st.container(border=True):
+                    st.markdown("#### Editar ou excluir lançamento (pesquisa por ID)")
+                    if df_lancamentos.empty or "id" not in df_lancamentos.columns:
+                        st.info("Ainda não há lançamentos para editar.")
                     else:
-                        st.caption(montar_titulo_lancamento(atual, mapa_id_aluna))
+                        mapa_lanc: dict[int, dict] = {}
+                        for _, row in df_lancamentos.iterrows():
+                            if pd.notna(row.get("id")):
+                                mapa_lanc[int(row["id"])] = row.to_dict()
 
-                        try:
-                            data_atual = parse_datas_seguro(pd.Series([atual.get("data")])).iloc[0].date()
-                        except Exception:
-                            data_atual = pd.Timestamp.today().date()
-
-                        col_e1, col_e2, col_e3 = st.columns(3)
-                        with col_e1:
-                            tipos_e = ["ENTRADA", "SAIDA"]
-                            tipo_atual = str(atual.get("tipo", "ENTRADA")).upper()
-                            idx_t = tipos_e.index(tipo_atual) if tipo_atual in tipos_e else 0
-                            novo_tipo = st.selectbox(
-                                "Tipo", tipos_e, index=idx_t, key=f"edit_lanc_tipo_{lanc_id_busca}"
-                            )
-                        with col_e2:
-                            origens_e = ["MANUAL", "SISBANK"]
-                            origem_atual = str(atual.get("origem", "MANUAL")).upper()
-                            idx_o = origens_e.index(origem_atual) if origem_atual in origens_e else 0
-                            nova_origem = st.selectbox(
-                                "Origem",
-                                origens_e,
-                                index=idx_o,
-                                key=f"edit_lanc_origem_{lanc_id_busca}",
-                            )
-                        with col_e3:
-                            forma_atual = str(atual.get("forma_pagamento", "PIX")).upper()
-                            idx_p = formas_pgto.index(forma_atual) if forma_atual in formas_pgto else 0
-                            nova_forma = st.selectbox(
-                                "Forma de pagamento",
-                                formas_pgto,
-                                index=idx_p,
-                                key=f"edit_lanc_forma_{lanc_id_busca}",
-                            )
-
-                        desc_atual = str(atual.get("descricao", "") or "")
-                        nova_desc = st.text_input(
-                            "Descrição",
-                            value=desc_atual,
-                            key=f"edit_lanc_desc_{lanc_id_busca}",
-                        )
-                        valor_atual = float(
-                            pd.to_numeric(atual.get("valor", 0), errors="coerce") or 0.0
-                        )
-                        novo_valor = st.number_input(
-                            "Valor (R$)",
-                            min_value=0.0,
-                            value=valor_atual,
-                            step=10.0,
-                            format="%.2f",
-                            key=f"edit_lanc_valor_{lanc_id_busca}",
-                        )
-
-                        try:
-                            nova_data = st.date_input(
-                                "Data",
-                                value=data_atual,
-                                format="DD/MM/YYYY",
-                                key=f"edit_lanc_data_{lanc_id_busca}",
-                            )
-                        except TypeError:
-                            nova_data = st.date_input(
-                                "Data", value=data_atual, key=f"edit_lanc_data_{lanc_id_busca}"
-                            )
-
-                        status_atual = str(atual.get("conferencia", "LANÇADO") or "LANÇADO").upper()
-                        desc_erro_atual = str(atual.get("descricao_erro", "") or "")
-                        if desc_erro_atual.lower() in VALORES_INVALIDOS_ALUNA:
-                            desc_erro_atual = ""
-
-                        novo_status = status_atual
-                        nova_desc_erro = desc_erro_atual
-
-                        if eh_admin:
-                            st.markdown("**Controlo administrativo (apenas admin)**")
-                            ca1, ca2 = st.columns(2)
-                            with ca1:
-                                opts_s = list(
-                                    dict.fromkeys(OPCOES_CONFERENCIA + ([status_atual] if status_atual else []))
+                        col_id, col_limpar = st.columns([4, 1])
+                        with col_id:
+                            lanc_id_busca = int(
+                                st.number_input(
+                                    "Digite o ID do lançamento (0 = em branco)",
+                                    min_value=0,
+                                    step=1,
+                                    value=0,
+                                    key="edit_lanc_id_input",
                                 )
-                                idx_s = opts_s.index(status_atual) if status_atual in opts_s else 0
-                                novo_status = st.selectbox(
-                                    "Estado (OK = verde / ERRO = vermelho / LANÇADO = salmão)",
-                                    opts_s,
-                                    index=idx_s,
-                                    key=f"edit_lanc_status_{lanc_id_busca}",
+                            )
+                        with col_limpar:
+                            st.write("")
+                            st.write("")
+                            if st.button("Limpar", key="btn_limpar_edit_lanc"):
+                                st.session_state["edit_lanc_id_input"] = 0
+                                st.rerun()
+
+                        atual = mapa_lanc.get(lanc_id_busca) if lanc_id_busca > 0 else None
+                        if lanc_id_busca == 0:
+                            st.caption("Nenhum lançamento selecionado. Digite um ID para editar ou excluir.")
+                        elif not atual:
+                            st.info(f"Nenhum lançamento encontrado com o ID #{lanc_id_busca}.")
+                        else:
+                            st.caption(montar_titulo_lancamento(atual, mapa_id_aluna))
+
+                            try:
+                                data_atual = parse_datas_seguro(pd.Series([atual.get("data")])).iloc[0].date()
+                            except Exception:
+                                data_atual = pd.Timestamp.today().date()
+
+                            col_e1, col_e2, col_e3 = st.columns(3)
+                            with col_e1:
+                                tipos_e = ["ENTRADA", "SAIDA"]
+                                tipo_atual = str(atual.get("tipo", "ENTRADA")).upper()
+                                idx_t = tipos_e.index(tipo_atual) if tipo_atual in tipos_e else 0
+                                novo_tipo = st.selectbox(
+                                    "Tipo", tipos_e, index=idx_t, key=f"edit_lanc_tipo_{lanc_id_busca}"
                                 )
-                                if novo_status == "OK":
-                                    st.markdown(":green[**Estado selecionado: OK**]")
-                                elif novo_status == "ERRO":
-                                    st.markdown(":red[**Estado selecionado: ERRO**]")
-                                elif novo_status in {"LANÇADO", "LANCADO"}:
-                                    st.markdown(
-                                        "<span style='background-color:#ffa07a;color:#4a150b;"
-                                        "padding:2px 8px;border-radius:4px;font-weight:700;'>"
-                                        "Estado selecionado: LANÇADO</span>",
-                                        unsafe_allow_html=True,
-                                    )
-                            with ca2:
-                                nova_desc_erro = st.text_input(
-                                    "Descrição do erro",
-                                    value=desc_erro_atual,
-                                    key=f"edit_lanc_desc_erro_{lanc_id_busca}",
+                            with col_e2:
+                                origens_e = ["MANUAL", "SISBANK"]
+                                origem_atual = str(atual.get("origem", "MANUAL")).upper()
+                                idx_o = origens_e.index(origem_atual) if origem_atual in origens_e else 0
+                                nova_origem = st.selectbox(
+                                    "Origem",
+                                    origens_e,
+                                    index=idx_o,
+                                    key=f"edit_lanc_origem_{lanc_id_busca}",
+                                )
+                            with col_e3:
+                                forma_atual = str(atual.get("forma_pagamento", "PIX")).upper()
+                                idx_p = formas_pgto.index(forma_atual) if forma_atual in formas_pgto else 0
+                                nova_forma = st.selectbox(
+                                    "Forma de pagamento",
+                                    formas_pgto,
+                                    index=idx_p,
+                                    key=f"edit_lanc_forma_{lanc_id_busca}",
                                 )
 
-                        b1, b2 = st.columns(2)
-                        with b1:
-                            if st.button(
-                                "Guardar alterações",
-                                type="primary",
-                                key=f"btn_atualizar_lanc_{lanc_id_busca}",
-                            ):
-                                payload_upd: dict[str, object] = {
-                                    "data": nova_data.strftime("%Y-%m-%d"),
-                                    "tipo": novo_tipo,
-                                    "origem": nova_origem,
-                                    "forma_pagamento": nova_forma,
-                                    "valor": float(novo_valor),
-                                    "descricao": nova_desc.strip() or None,
-                                }
-                                diffs = []
-                                if data_atual.strftime("%Y-%m-%d") != payload_upd["data"]:
-                                    diffs.append(
-                                        f"data: {data_atual.strftime('%d/%m/%Y')} -> {nova_data.strftime('%d/%m/%Y')}"
+                            desc_atual = str(atual.get("descricao", "") or "")
+                            nova_desc = st.text_input(
+                                "Descrição",
+                                value=desc_atual,
+                                key=f"edit_lanc_desc_{lanc_id_busca}",
+                            )
+                            valor_atual = float(
+                                pd.to_numeric(atual.get("valor", 0), errors="coerce") or 0.0
+                            )
+                            novo_valor = st.number_input(
+                                "Valor (R$)",
+                                min_value=0.0,
+                                value=valor_atual,
+                                step=10.0,
+                                format="%.2f",
+                                key=f"edit_lanc_valor_{lanc_id_busca}",
+                            )
+
+                            try:
+                                nova_data = st.date_input(
+                                    "Data",
+                                    value=data_atual,
+                                    format="DD/MM/YYYY",
+                                    key=f"edit_lanc_data_{lanc_id_busca}",
+                                )
+                            except TypeError:
+                                nova_data = st.date_input(
+                                    "Data", value=data_atual, key=f"edit_lanc_data_{lanc_id_busca}"
+                                )
+
+                            status_atual = str(atual.get("conferencia", "LANÇADO") or "LANÇADO").upper()
+                            desc_erro_atual = str(atual.get("descricao_erro", "") or "")
+                            if desc_erro_atual.lower() in VALORES_INVALIDOS_ALUNA:
+                                desc_erro_atual = ""
+
+                            novo_status = status_atual
+                            nova_desc_erro = desc_erro_atual
+
+                            if eh_admin:
+                                st.markdown("**Controlo administrativo (apenas admin)**")
+                                ca1, ca2 = st.columns(2)
+                                with ca1:
+                                    opts_s = list(
+                                        dict.fromkeys(
+                                            OPCOES_CONFERENCIA + ([status_atual] if status_atual else [])
+                                        )
                                     )
-                                if tipo_atual != novo_tipo:
-                                    diffs.append(f"tipo: {tipo_atual} -> {novo_tipo}")
-                                if origem_atual != nova_origem:
-                                    diffs.append(f"origem: {origem_atual} -> {nova_origem}")
-                                if forma_atual != nova_forma:
-                                    diffs.append(f"pagamento: {forma_atual} -> {nova_forma}")
-                                if round(valor_atual, 2) != round(float(novo_valor), 2):
-                                    diffs.append(
-                                        f"valor: {formatar_moeda(valor_atual)} -> {formatar_moeda(float(novo_valor))}"
+                                    idx_s = opts_s.index(status_atual) if status_atual in opts_s else 0
+                                    novo_status = st.selectbox(
+                                        "Estado (OK = verde / ERRO = vermelho / LANÇADO = salmão)",
+                                        opts_s,
+                                        index=idx_s,
+                                        key=f"edit_lanc_status_{lanc_id_busca}",
                                     )
-                                if desc_atual.strip() != (nova_desc.strip() or ""):
-                                    diffs.append(
-                                        f"descrição: '{desc_atual.strip()}' -> '{nova_desc.strip()}'"
+                                    if novo_status == "OK":
+                                        st.markdown(":green[**Estado selecionado: OK**]")
+                                    elif novo_status == "ERRO":
+                                        st.markdown(":red[**Estado selecionado: ERRO**]")
+                                    elif novo_status in {"LANÇADO", "LANCADO"}:
+                                        st.markdown(
+                                            "<span style='background-color:#ffa07a;color:#4a150b;"
+                                            "padding:2px 8px;border-radius:4px;font-weight:700;'>"
+                                            "Estado selecionado: LANÇADO</span>",
+                                            unsafe_allow_html=True,
+                                        )
+                                with ca2:
+                                    nova_desc_erro = st.text_input(
+                                        "Descrição do erro",
+                                        value=desc_erro_atual,
+                                        key=f"edit_lanc_desc_erro_{lanc_id_busca}",
                                     )
 
-                                if eh_admin:
-                                    payload_upd["conferencia"] = novo_status
-                                    payload_upd["descricao_erro"] = nova_desc_erro.strip() or None
-                                    if status_atual != novo_status:
-                                        diffs.append(f"estado: {status_atual} -> {novo_status}")
-                                    if desc_erro_atual.strip() != (nova_desc_erro.strip() or ""):
+                            b1, b2 = st.columns(2)
+                            with b1:
+                                if st.button(
+                                    "Guardar alterações",
+                                    type="primary",
+                                    key=f"btn_atualizar_lanc_{lanc_id_busca}",
+                                ):
+                                    payload_upd: dict[str, object] = {
+                                        "data": nova_data.strftime("%Y-%m-%d"),
+                                        "tipo": novo_tipo,
+                                        "origem": nova_origem,
+                                        "forma_pagamento": nova_forma,
+                                        "valor": float(novo_valor),
+                                        "descricao": nova_desc.strip() or None,
+                                    }
+                                    diffs = []
+                                    if data_atual.strftime("%Y-%m-%d") != payload_upd["data"]:
                                         diffs.append(
-                                            f"descrição_erro: '{desc_erro_atual.strip()}' -> '{nova_desc_erro.strip()}'"
+                                            f"data: {data_atual.strftime('%d/%m/%Y')} -> {nova_data.strftime('%d/%m/%Y')}"
+                                        )
+                                    if tipo_atual != novo_tipo:
+                                        diffs.append(f"tipo: {tipo_atual} -> {novo_tipo}")
+                                    if origem_atual != nova_origem:
+                                        diffs.append(f"origem: {origem_atual} -> {nova_origem}")
+                                    if forma_atual != nova_forma:
+                                        diffs.append(f"pagamento: {forma_atual} -> {nova_forma}")
+                                    if round(valor_atual, 2) != round(float(novo_valor), 2):
+                                        diffs.append(
+                                            f"valor: {formatar_moeda(valor_atual)} -> {formatar_moeda(float(novo_valor))}"
+                                        )
+                                    if desc_atual.strip() != (nova_desc.strip() or ""):
+                                        diffs.append(
+                                            f"descrição: '{desc_atual.strip()}' -> '{nova_desc.strip()}'"
                                         )
 
-                                try:
-                                    resp_upd = (
-                                        sb.table("lancamentos")
-                                        .update(payload_upd)
-                                        .eq("id", lanc_id_busca)
-                                        .execute()
-                                    )
-                                    if not resp_upd.data:
-                                        st.error(
-                                            f"Nenhuma linha do lançamento #{lanc_id_busca} foi alterada (verifique a política RLS de UPDATE no Supabase)."
-                                        )
-                                    else:
-                                        titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
-                                        registrar_auditoria(
-                                            sb=sb,
-                                            lancamento_id=lanc_id_busca,
-                                            titulo_snapshot=titulo_snap,
-                                            acao="EDITAR",
-                                            usuario=usuario_atual,
-                                            resumo_alteracoes="; ".join(diffs)
-                                            if diffs
-                                            else "Guardado sem alteração de campos",
-                                        )
-                                        st.session_state["lanc_feedback"] = (
-                                            f"Lançamento #{lanc_id_busca} atualizado."
-                                        )
-                                        st.cache_data.clear()
-                                        st.rerun()
-                                except Exception as exc:
-                                    st.error(f"Falha ao atualizar: {exc}")
+                                    if eh_admin:
+                                        payload_upd["conferencia"] = novo_status
+                                        payload_upd["descricao_erro"] = nova_desc_erro.strip() or None
+                                        if status_atual != novo_status:
+                                            diffs.append(f"estado: {status_atual} -> {novo_status}")
+                                        if desc_erro_atual.strip() != (nova_desc_erro.strip() or ""):
+                                            diffs.append(
+                                                f"descrição_erro: '{desc_erro_atual.strip()}' -> '{nova_desc_erro.strip()}'"
+                                            )
 
-                        with b2:
-                            confirmar_exc = st.checkbox(
-                                "Confirmar exclusão definitiva",
-                                key=f"chk_exc_lanc_{lanc_id_busca}",
-                            )
-                            if st.button(
-                                "Excluir lançamento", key=f"btn_excluir_lanc_{lanc_id_busca}"
-                            ):
-                                if not confirmar_exc:
-                                    st.warning("Marque a confirmação antes de excluir.")
-                                else:
                                     try:
-                                        titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
-                                        resp_del = (
+                                        resp_upd = (
                                             sb.table("lancamentos")
-                                            .delete()
+                                            .update(payload_upd)
                                             .eq("id", lanc_id_busca)
                                             .execute()
                                         )
-                                        if not resp_del.data:
+                                        if not resp_upd.data:
                                             st.error(
-                                                f"Nenhuma linha do lançamento #{lanc_id_busca} foi excluída (verifique a política RLS de DELETE no Supabase)."
+                                                f"Nenhuma linha do lançamento #{lanc_id_busca} foi alterada (verifique a política RLS de UPDATE no Supabase)."
                                             )
                                         else:
+                                            titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
                                             registrar_auditoria(
                                                 sb=sb,
                                                 lancamento_id=lanc_id_busca,
                                                 titulo_snapshot=titulo_snap,
-                                                acao="EXCLUIR",
+                                                acao="EDITAR",
                                                 usuario=usuario_atual,
-                                                resumo_alteracoes="Registo excluído definitivamente",
+                                                resumo_alteracoes="; ".join(diffs)
+                                                if diffs
+                                                else "Guardado sem alteração de campos",
                                             )
                                             st.session_state["lanc_feedback"] = (
-                                                f"Lançamento #{lanc_id_busca} excluído."
+                                                f"Lançamento #{lanc_id_busca} atualizado."
                                             )
                                             st.cache_data.clear()
                                             st.rerun()
                                     except Exception as exc:
-                                        st.error(f"Falha ao excluir: {exc}")
+                                        st.error(f"Falha ao atualizar: {exc}")
 
-            with st.expander("Histórico de modificações (pesquisar por ID ou título)"):
-                if df_auditoria.empty:
-                    st.info("Ainda não há registos de auditoria (ou a tabela ainda não foi criada).")
-                else:
-                    busca_hist = (
-                        st.text_input(
-                            "Pesquisar no histórico (ID, nome da aluna, descrição ou utilizador)",
-                            key="filtro_hist_busca",
+                            with b2:
+                                confirmar_exc = st.checkbox(
+                                    "Confirmar exclusão definitiva",
+                                    key=f"chk_exc_lanc_{lanc_id_busca}",
+                                )
+                                if st.button(
+                                    "Excluir lançamento", key=f"btn_excluir_lanc_{lanc_id_busca}"
+                                ):
+                                    if not confirmar_exc:
+                                        st.warning("Marque a confirmação antes de excluir.")
+                                    else:
+                                        try:
+                                            titulo_snap = montar_titulo_lancamento(atual, mapa_id_aluna)
+                                            resp_del = (
+                                                sb.table("lancamentos")
+                                                .delete()
+                                                .eq("id", lanc_id_busca)
+                                                .execute()
+                                            )
+                                            if not resp_del.data:
+                                                st.error(
+                                                    f"Nenhuma linha do lançamento #{lanc_id_busca} foi excluída (verifique a política RLS de DELETE no Supabase)."
+                                                )
+                                            else:
+                                                registrar_auditoria(
+                                                    sb=sb,
+                                                    lancamento_id=lanc_id_busca,
+                                                    titulo_snapshot=titulo_snap,
+                                                    acao="EXCLUIR",
+                                                    usuario=usuario_atual,
+                                                    resumo_alteracoes="Registo excluído definitivamente",
+                                                )
+                                                st.session_state["lanc_feedback"] = (
+                                                    f"Lançamento #{lanc_id_busca} excluído."
+                                                )
+                                                st.cache_data.clear()
+                                                st.rerun()
+                                        except Exception as exc:
+                                            st.error(f"Falha ao excluir: {exc}")
+
+            elif painel_ativo == "historico":
+                with st.container(border=True):
+                    st.markdown("#### Histórico de modificações (pesquisar por ID ou título)")
+                    if df_auditoria.empty:
+                        st.info("Ainda não há registos de auditoria (ou a tabela ainda não foi criada).")
+                    else:
+                        busca_hist = (
+                            st.text_input(
+                                "Pesquisar no histórico (ID, nome da aluna, descrição ou utilizador)",
+                                key="filtro_hist_busca",
+                            )
+                            .strip()
+                            .lower()
                         )
-                        .strip()
-                        .lower()
-                    )
 
-                    df_h = df_auditoria.copy()
-                    if "alterado_em" in df_h.columns:
-                        df_h = df_h.sort_values(by="alterado_em", ascending=False)
+                        df_h = df_auditoria.copy()
+                        if "alterado_em" in df_h.columns:
+                            df_h = df_h.sort_values(by="alterado_em", ascending=False)
 
-                    if busca_hist:
-                        cols_h = [
+                        if busca_hist:
+                            cols_h = [
+                                c
+                                for c in (
+                                    "lancamento_id",
+                                    "titulo_snapshot",
+                                    "acao",
+                                    "usuario",
+                                    "resumo_alteracoes",
+                                )
+                                if c in df_h.columns
+                            ]
+                            if cols_h:
+                                mask_h = pd.Series(False, index=df_h.index)
+                                for c in cols_h:
+                                    mask_h = mask_h | df_h[c].fillna("").astype(str).str.lower().str.contains(
+                                        busca_hist, regex=False
+                                    )
+                                df_h = df_h[mask_h]
+
+                        cols_ordem = [
                             c
                             for c in (
+                                "alterado_em",
                                 "lancamento_id",
-                                "titulo_snapshot",
                                 "acao",
                                 "usuario",
+                                "titulo_snapshot",
                                 "resumo_alteracoes",
                             )
                             if c in df_h.columns
                         ]
-                        if cols_h:
-                            mask_h = pd.Series(False, index=df_h.index)
-                            for c in cols_h:
-                                mask_h = mask_h | df_h[c].fillna("").astype(str).str.lower().str.contains(
-                                    busca_hist, regex=False
-                                )
-                            df_h = df_h[mask_h]
-
-                    cols_ordem = [
-                        c
-                        for c in (
-                            "alterado_em",
-                            "lancamento_id",
-                            "acao",
-                            "usuario",
-                            "titulo_snapshot",
-                            "resumo_alteracoes",
+                        df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
+                        st.dataframe(
+                            formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True
                         )
-                        if c in df_h.columns
-                    ]
-                    df_h_exibir = df_h[cols_ordem] if cols_ordem else df_h
-                    st.dataframe(formatar_df_br(df_h_exibir), use_container_width=True, hide_index=True)
 
             st.markdown("### Pesquisar lançamentos")
             df_view = df_lancamentos.copy()
