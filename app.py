@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import hmac
+import html
 import io
 import json
 import re
@@ -37,7 +38,7 @@ except Exception:
     Paragraph = SimpleDocTemplate = Spacer = Table = TableStyle = None
 
 ADMIN_EMAIL = "adm.bpsalazar@gmail.com"
-TITULO_APP = "🩰 Controle Financeiro — Ballet - Pollydiana Salazar"
+TITULO_APP = "Controle Financeiro — Ballet • Pollydiana Salazar"
 SENHA_REGEX = re.compile(r"^(?=.*[^\d\s])[\d\S]+$")
 SESSION_TTL_SECONDS = 60 * 60 * 24  # 24h
 VALORES_NULOS_TEXTO = {"", "nan", "NaN", "None", "none", "null", "NULL", "<NA>", "nat", "NaT"}
@@ -54,15 +55,15 @@ COLUNAS_ADMIN_LANCAMENTOS = {"descricao_erro", "conferencia"}
 OPCOES_CONFERENCIA = ["LANÇADO", "OK", "ERRO"]
 FORMAS_PAGAMENTO = ["PIX", "DINHEIRO", "CARTÃO", "TRANSFERÊNCIA", "BOLETO", "SISBANK"]
 PALETA_PIZZA = [
-    "#ff7f50",
-    "#2e86ab",
-    "#f6ae2d",
-    "#55a630",
-    "#9b5de5",
-    "#f15bb5",
-    "#00bbf9",
-    "#e76f51",
-    "#6c757d",
+    "#c95b84",
+    "#8e4466",
+    "#e5989b",
+    "#52a67d",
+    "#d4a373",
+    "#6d597a",
+    "#f28482",
+    "#4ea8de",
+    "#9b8b92",
 ]
 
 _BASE_DIR = Path(__file__).resolve().parent
@@ -93,20 +94,48 @@ def obter_logo_escola():
     return None
 
 
+def construir_url_nova_pagina(pagina: str, **params: str) -> str:
+    query: dict[str, str] = {"pagina": pagina}
+    try:
+        token_atual = st.query_params.get("auth_s")
+        if isinstance(token_atual, list):
+            token_atual = token_atual[0] if token_atual else None
+        if token_atual:
+            query["auth_s"] = str(token_atual)
+    except Exception:
+        pass
+    for k, v in params.items():
+        if v:
+            query[k] = str(v)
+    return "?" + urllib.parse.urlencode(query)
+
+
+def renderizar_link_nome_nova_pagina(nome: str, pagina: str = "Lançamentos", **params: str) -> str:
+    nome_esc = html.escape(str(nome or ""))
+    url_esc = html.escape(construir_url_nova_pagina(pagina, **params), quote=True)
+    return (
+        f'<a class="ballet-name-link" href="{url_esc}" target="_blank" '
+        f'rel="noopener noreferrer" title="Abrir {nome_esc} em nova página">{nome_esc} ↗</a>'
+    )
+
+
 def renderizar_cabecalho_marca(subtitulo: str | None = None) -> None:
     logo = obter_logo_escola()
+    sub = subtitulo or "Gestão financeira, conciliação SisBank e relatórios da escola"
+    st.markdown('<div class="ballet-hero">', unsafe_allow_html=True)
     if logo is not None:
         col_logo, col_titulo = st.columns([0.14, 0.86], vertical_alignment="center")
         with col_logo:
             st.image(logo, use_container_width=True)
         with col_titulo:
-            st.title(TITULO_APP)
-            if subtitulo:
-                st.caption(subtitulo)
+            st.markdown(f'<div class="ballet-kicker">ATELIER &amp; ESCOLA</div>', unsafe_allow_html=True)
+            st.markdown(f'<h1 class="ballet-title">{html.escape(TITULO_APP)}</h1>', unsafe_allow_html=True)
+            st.markdown(f'<p class="ballet-subtitle">{html.escape(sub)}</p>', unsafe_allow_html=True)
     else:
-        st.title(TITULO_APP)
-        if subtitulo:
-            st.caption(subtitulo)
+        st.markdown('<div class="ballet-kicker">ATELIER &amp; ESCOLA</div>', unsafe_allow_html=True)
+        st.markdown(f'<h1 class="ballet-title">{html.escape(TITULO_APP)}</h1>', unsafe_allow_html=True)
+        st.markdown(f'<p class="ballet-subtitle">{html.escape(sub)}</p>', unsafe_allow_html=True)
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
 _logo_cfg = obter_logo_escola()
@@ -119,22 +148,169 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-    .block-container { padding-top: 1.3rem; padding-bottom: 2.2rem; }
-    [data-testid="stMetric"] {
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
-        border-radius: 12px;
-        padding: 12px 16px;
+    @import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap');
+
+    :root {
+        --bg-rose: #fdf6f8;
+        --bg-rose-2: #faedf2;
+        --surface: #ffffff;
+        --border-rose: #edd5df;
+        --ink: #2b1922;
+        --muted: #6f5360;
+        --accent: #9d3b63;
+        --accent-dark: #782749;
+        --accent-soft: #f7e3ec;
     }
+
+    html, body, [data-testid="stAppViewContainer"] {
+        background: linear-gradient(180deg, #fdf6f8 0%, #fcf1f5 55%, #fdf8fa 100%) !important;
+        color: var(--ink);
+        font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    }
+
+    [data-testid="stHeader"] {
+        background: rgba(253, 246, 248, 0.85) !important;
+        backdrop-filter: blur(8px);
+    }
+
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #f9e8ef 0%, #f4dce6 100%) !important;
+        border-right: 1px solid var(--border-rose);
+    }
+
+    .block-container {
+        padding-top: 1.2rem;
+        padding-bottom: 2.5rem;
+        max-width: 1380px;
+    }
+
+    .ballet-hero {
+        background: linear-gradient(120deg, #ffffff 0%, #fff4f8 62%, #f9e2ec 100%);
+        border: 1px solid var(--border-rose);
+        border-radius: 18px;
+        padding: 18px 24px;
+        margin-bottom: 18px;
+        box-shadow: 0 8px 24px rgba(157, 59, 99, 0.06);
+    }
+    .ballet-kicker {
+        font-size: 0.72rem;
+        font-weight: 700;
+        letter-spacing: 0.14em;
+        color: var(--accent);
+        text-transform: uppercase;
+        margin-bottom: 2px;
+    }
+    .ballet-title {
+        font-family: 'Cormorant Garamond', Georgia, serif;
+        font-size: 2rem;
+        font-weight: 700;
+        color: var(--accent-dark);
+        margin: 0;
+        line-height: 1.15;
+    }
+    .ballet-subtitle {
+        color: var(--muted);
+        font-size: 0.9rem;
+        margin: 4px 0 0 0;
+    }
+
+    [data-testid="stMetric"] {
+        background: var(--surface);
+        border: 1px solid var(--border-rose);
+        border-top: 3px solid var(--accent);
+        border-radius: 14px;
+        padding: 14px 18px;
+        box-shadow: 0 4px 14px rgba(157, 59, 99, 0.05);
+    }
+    [data-testid="stMetricLabel"] {
+        color: var(--muted) !important;
+        font-weight: 600;
+    }
+    [data-testid="stMetricValue"] {
+        color: var(--accent-dark) !important;
+        font-weight: 700;
+    }
+
+    .ballet-card {
+        background: var(--surface);
+        border: 1px solid var(--border-rose);
+        border-radius: 16px;
+        padding: 14px 18px;
+        margin-bottom: 14px;
+        box-shadow: 0 4px 16px rgba(157, 59, 99, 0.04);
+    }
+
+    .ballet-name-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        color: #8b2e55 !important;
+        background: #fdf0f5;
+        border: 1px solid #e9c7d5;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 0.84rem;
+        font-weight: 600;
+        text-decoration: none !important;
+        transition: all 0.16s ease;
+        margin: 2px 4px 2px 0;
+    }
+    .ballet-name-link:hover {
+        background: #9d3b63;
+        color: #ffffff !important;
+        border-color: #9d3b63;
+    }
+
+    .stButton > button[kind="primary"],
+    .stFormSubmitButton > button[kind="primary"] {
+        background: linear-gradient(135deg, #a83f6a 0%, #7c274a 100%) !important;
+        border: none !important;
+        color: #ffffff !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+        box-shadow: 0 4px 12px rgba(124, 39, 74, 0.18);
+    }
+    .stButton > button[kind="secondary"] {
+        background: #ffffff !important;
+        border: 1px solid var(--border-rose) !important;
+        color: var(--accent-dark) !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+    }
+    .stButton > button[kind="secondary"]:hover {
+        background: var(--accent-soft) !important;
+    }
+
     .st-key-btn_tipo_entrada button[kind="primary"] {
-        background-color: #16a34a !important;
-        border-color: #16a34a !important;
+        background: linear-gradient(135deg, #16a34a 0%, #15803d 100%) !important;
         color: #ffffff !important;
     }
     .st-key-btn_tipo_saida button[kind="primary"] {
-        background-color: #dc2626 !important;
-        border-color: #dc2626 !important;
+        background: linear-gradient(135deg, #dc2626 0%, #b91c1c 100%) !important;
         color: #ffffff !important;
+    }
+
+    [data-testid="stDataFrame"] {
+        border: 1px solid var(--border-rose);
+        border-radius: 14px;
+        overflow: hidden;
+        background: #ffffff;
+    }
+
+    .stTabs [data-baseweb="tab-list"] {
+        gap: 6px;
+    }
+    .stTabs [data-baseweb="tab"] {
+        background: #fff5f8;
+        border: 1px solid var(--border-rose);
+        border-radius: 10px 10px 0 0;
+        color: var(--muted);
+        font-weight: 600;
+    }
+    .stTabs [aria-selected="true"] {
+        background: #ffffff !important;
+        color: var(--accent-dark) !important;
+        border-bottom-color: #ffffff !important;
     }
     </style>
     """,
@@ -333,8 +509,8 @@ def sair_sessao() -> None:
 
 
 def tela_troca_senha_obrigatoria(sb: Client, email_usuario: str) -> None:
-    renderizar_cabecalho_marca()
-    st.subheader("Alteração de palavra-passe obrigatória (primeiro acesso)")
+    renderizar_cabecalho_marca("Primeiro acesso — defina sua nova palavra-passe")
+    st.subheader("Alteração de palavra-passe obrigatória")
     st.warning("Entrou com a palavra-passe inicial. Defina uma nova palavra-passe para liberar o sistema.")
     st.caption("Regra: pelo menos 6 caracteres, contendo números e pelo menos 1 carácter não numérico (sem espaços).")
     with st.form("form_trocar_senha_primeiro_acesso"):
@@ -379,7 +555,7 @@ def montar_mailto_aprovacao(nome: str, email_solicitante: str, motivo: str) -> s
 
 
 def tela_login() -> None:
-    renderizar_cabecalho_marca()
+    renderizar_cabecalho_marca("Portal de acesso seguro da equipe")
     tab_login, tab_solicitar = st.tabs(["Entrar", "Solicitar acesso"])
     with tab_login:
         st.subheader("Acesso de Operadores")
@@ -589,7 +765,7 @@ def renderizar_tabela_lancamentos(df: pd.DataFrame, ocultar_extra: set[str] | No
         if s == "ERRO":
             return "background-color: #fee2e2; color: #991b1b; font-weight: 700;"
         if s in {"LANÇADO", "LANCADO"}:
-            return "background-color: #ffa07a; color: #4a150b; font-weight: 700;"
+            return "background-color: #fce7f3; color: #831843; font-weight: 700;"
         return ""
 
     st.dataframe(df_fmt.style.map(_estilo_status, subset=["conferencia"]), use_container_width=True, hide_index=True)
@@ -616,10 +792,6 @@ def registrar_auditoria(
     except Exception as exc:
         st.warning(f"Operação concluída, mas não foi possível gravar o histórico: {exc}")
 
-
-# ---------------------------------------------------------------------------
-# Caixa de confirmação (Atualizar / Excluir) com @st.dialog + fallback
-# ---------------------------------------------------------------------------
 
 def _executar_acao_confirmada(sb: Client, acao_cfg: dict, usuario_atual: str) -> None:
     tabela = acao_cfg["tabela"]
@@ -752,20 +924,10 @@ def _filtrar_categorias_por_tipo(df_categorias: pd.DataFrame, tipo_lanc: str) ->
     )
     if col_tipo is None:
         return sorted({n for n in nomes_col.tolist() if n})
-
     tipos_norm = limpar_serie_texto_vazio(df_categorias[col_tipo]).str.upper()
-    if tipo_alvo == "ENTRADA":
-        aceitos = {"ENTRADA", "ENTRADAS", "RECEITA", "AMBOS"}
-    else:
-        aceitos = {"SAIDA", "SAÍDA", "SAIDAS", "DESPESA", "AMBOS"}
+    aceitos = {"ENTRADA", "ENTRADAS", "RECEITA", "AMBOS"} if tipo_alvo == "ENTRADA" else {"SAIDA", "SAÍDA", "SAIDAS", "DESPESA", "AMBOS"}
+    return sorted({n for n in nomes_col[tipos_norm.isin(aceitos)].tolist() if n})
 
-    mask = tipos_norm.isin(aceitos)
-    return sorted({n for n in nomes_col[mask].tolist() if n})
-
-
-# ---------------------------------------------------------------------------
-# Relatórios: entradas_diarias, saidas e fluxo_caixa (sem saldo inicial)
-# ---------------------------------------------------------------------------
 
 def construir_resumos_fluxo(df_lancamentos: pd.DataFrame) -> dict[str, pd.DataFrame]:
     vazio = {
@@ -776,7 +938,6 @@ def construir_resumos_fluxo(df_lancamentos: pd.DataFrame) -> dict[str, pd.DataFr
     }
     if df_lancamentos.empty:
         return vazio
-
     df = df_lancamentos.copy()
     df["_dt"] = parse_datas_seguro(df.get("data", pd.Series("", index=df.index)))
     df["_tipo"] = limpar_serie_texto_vazio(df.get("tipo", pd.Series("", index=df.index))).str.upper()
@@ -785,7 +946,6 @@ def construir_resumos_fluxo(df_lancamentos: pd.DataFrame) -> dict[str, pd.DataFr
     df = df[(df["_dt"].notna()) & (df["_cat"] != CATEGORIA_TRANSF_SISBANK)].copy()
     if df.empty:
         return vazio
-
     df["_dia_iso"] = df["_dt"].dt.strftime("%Y-%m-%d")
     df["_mes_iso"] = df["_dt"].dt.strftime("%Y-%m")
 
@@ -793,31 +953,15 @@ def construir_resumos_fluxo(df_lancamentos: pd.DataFrame) -> dict[str, pd.DataFr
         sub = df[df["_tipo"] == tipo_alvo]
         if sub.empty:
             return pd.DataFrame(), pd.DataFrame()
-        d = (
-            sub.groupby("_dia_iso", as_index=False)
-            .agg(**{col_qtd: ("_val", "count"), col_tot: ("_val", "sum")})
-            .sort_values("_dia_iso", ascending=True)
-        )
+        d = sub.groupby("_dia_iso", as_index=False).agg(**{col_qtd: ("_val", "count"), col_tot: ("_val", "sum")}).sort_values("_dia_iso")
         d["data"] = pd.to_datetime(d["_dia_iso"]).dt.strftime("%d/%m/%Y")
-        d = d[["data", col_qtd, col_tot]]
-
-        m = (
-            sub.groupby("_mes_iso", as_index=False)
-            .agg(**{col_qtd: ("_val", "count"), col_tot: ("_val", "sum")})
-            .sort_values("_mes_iso", ascending=True)
-        )
+        m = sub.groupby("_mes_iso", as_index=False).agg(**{col_qtd: ("_val", "count"), col_tot: ("_val", "sum")}).sort_values("_mes_iso")
         m["mes_ano"] = pd.to_datetime(m["_mes_iso"] + "-01").dt.strftime("%m/%Y")
-        m = m[["mes_ano", col_qtd, col_tot]]
-        return d, m
+        return d[["data", col_qtd, col_tot]], m[["mes_ano", col_qtd, col_tot]]
 
     ent_d, ent_m = _agg_tipo("ENTRADA", "qtd_entradas", "total_entradas")
     sai_d, sai_m = _agg_tipo("SAIDA", "qtd_saidas", "total_saidas")
-    return {
-        "entradas_diarias": ent_d,
-        "entradas_mensais": ent_m,
-        "saidas_diarias": sai_d,
-        "saidas_mensais": sai_m,
-    }
+    return {"entradas_diarias": ent_d, "entradas_mensais": ent_m, "saidas_diarias": sai_d, "saidas_mensais": sai_m}
 
 
 def construir_fluxo_caixa_completo(df_lancamentos: pd.DataFrame) -> pd.DataFrame:
@@ -831,7 +975,6 @@ def construir_fluxo_caixa_completo(df_lancamentos: pd.DataFrame) -> pd.DataFrame
     df_op = df[(df["_dt"].notna()) & (df["_cat"] != CATEGORIA_TRANSF_SISBANK)].copy()
     if df_op.empty:
         return pd.DataFrame()
-
     ent = df_op[df_op["_tipo"] == "ENTRADA"].groupby("_dt")["_val"].sum()
     sai = df_op[df_op["_tipo"] == "SAIDA"].groupby("_dt")["_val"].sum()
     base = pd.DataFrame({"Entradas": ent, "Saídas": sai}).fillna(0.0).sort_index(ascending=True)
@@ -846,11 +989,7 @@ def _obter_meses_disponiveis_relatorio(df_lancamentos: pd.DataFrame) -> list[str
     if df_lancamentos.empty or "data" not in df_lancamentos.columns:
         return ["Todos"]
     dt = parse_datas_seguro(df_lancamentos["data"]).dropna()
-    meses = sorted(
-        {d.strftime("%m/%Y") for d in dt},
-        key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
-        reverse=True,
-    )
+    meses = sorted({d.strftime("%m/%Y") for d in dt}, key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])), reverse=True)
     return ["Todos"] + meses
 
 
@@ -859,12 +998,10 @@ def _filtrar_df_por_mes_relatorio(df: pd.DataFrame, mes_selecionado: str) -> pd.
         return df.copy()
     if "mes_ano" in df.columns:
         return df[df["mes_ano"].astype(str) == mes_selecionado].copy()
-    if "data" in df.columns:
-        dt = parse_datas_seguro(df["data"])
-        return df[dt.dt.strftime("%m/%Y") == mes_selecionado].copy()
-    if "Data" in df.columns:
-        dt = parse_datas_seguro(df["Data"])
-        return df[dt.dt.strftime("%m/%Y") == mes_selecionado].copy()
+    for col in ("data", "Data"):
+        if col in df.columns:
+            dt = parse_datas_seguro(df[col])
+            return df[dt.dt.strftime("%m/%Y") == mes_selecionado].copy()
     return df.copy()
 
 
@@ -945,12 +1082,12 @@ def gerar_pdf_tabela(titulo: str, subtitulo: str, df: pd.DataFrame, paisagem: bo
         tabela.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1f2937")),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#782749")),
                     ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                     ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                     ("FONTSIZE", (0, 0), (-1, -1), 8),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#cbd5e1")),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#e5cbd5")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#fdf4f7")]),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ]
             )
@@ -1104,10 +1241,6 @@ def renderizar_bloco_relatorios_exportacao(
         )
 
 
-# ---------------------------------------------------------------------------
-# Conferência e leitura de ficheiros
-# ---------------------------------------------------------------------------
-
 def seletor_periodo_conferencia(
     df_base: pd.DataFrame,
     col_data: str = "data",
@@ -1249,9 +1382,7 @@ def _detectar_linha_cabecalho_raw(raw_bytes: bytes, nome_arquivo: str) -> int | 
     for idx, row in df_preview.iterrows():
         cells = {_remover_acentos_lower(str(v)) for v in row.tolist() if pd.notna(v)}
         tem_dia = any("dia da transacao" in c or c == "dia" or "data" in c for c in cells)
-        tem_valor = any(
-            k in c for c in cells for k in ("total recebimentos", "recebimentos", "total pagamentos", "pagamentos", "valor", "saldo")
-        )
+        tem_valor = any(k in c for c in cells for k in ("total recebimentos", "recebimentos", "total pagamentos", "pagamentos", "valor", "saldo"))
         if tem_dia and tem_valor:
             return int(idx)
     return None
@@ -1453,9 +1584,16 @@ def comparar_dois_relatorios_ui(
     return m[cols]
 
 
-# ---------------------------------------------------------------------------
-# Páginas completas (Resumo, Lançamentos, Alunas, Categorias, Admin)
-# ---------------------------------------------------------------------------
+def _estilizar_pizza_ballet(fig, ax, wedges, autotexts, legs) -> None:
+    fig.patch.set_alpha(0.0)
+    ax.set_facecolor("none")
+    for t in autotexts:
+        t.set_color("#2b1922")
+        t.set_fontsize(8.5)
+        t.set_fontweight("bold")
+    ax.legend(wedges, legs, loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=8.3, labelcolor="#2b1922")
+    fig.subplots_adjust(left=0.04, right=0.58, top=0.95, bottom=0.05)
+
 
 def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFrame, df_categorias: pd.DataFrame) -> None:
     st.subheader("Resumo Geral")
@@ -1477,10 +1615,10 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
         reverse=True,
     )
     origens_disp = ["Todos"] + sorted({o for o in df_base["_origem"] if o})
-
     mes_atual = date.today().strftime("%m/%Y")
     mes_default = mes_atual if mes_atual in meses_disp else (meses_disp[0] if meses_disp else "Todos")
 
+    st.markdown('<div class="ballet-card">', unsafe_allow_html=True)
     f1, f2, f3, f4 = st.columns(4)
     modo_resumo = f1.selectbox("Modo do resumo", ["Mês/Ano", "Todo o período"], key="res_modo")
     mes_sel = f2.selectbox(
@@ -1492,6 +1630,7 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     )
     origem_sel = f3.selectbox("Origem", origens_disp, key="res_origem")
     tipo_sel = f4.selectbox("Tipo", ["Todos", "ENTRADA", "SAIDA"], key="res_tipo")
+    st.markdown("</div>", unsafe_allow_html=True)
 
     df_filt = df_base[df_base["_cat"] != CATEGORIA_TRANSF_SISBANK].copy()
     if modo_resumo == "Mês/Ano" and mes_sel != "Todos":
@@ -1524,43 +1663,30 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
     c_st3.caption(f"Conferência — ERRO: **{qtd_erro}**")
 
     g1, g2, g3 = st.columns(3)
-
     with g1:
-        st.markdown("**Entradas vs. Saídas**")
-        total_es = entradas + saidas
-        if total_es > 0:
+        st.markdown('<div class="ballet-card"><strong>Entradas vs. Saídas</strong>', unsafe_allow_html=True)
+        if entradas + saidas > 0:
             fig, ax = plt.subplots(figsize=(5.4, 3.3))
             vals = [v for v in (entradas, saidas) if v > 0]
-            cores = [c for v, c in zip((entradas, saidas), ("#16a34a", "#dc2626")) if v > 0]
-            labels_leg = [
-                lbl
-                for v, lbl in zip(
-                    (entradas, saidas),
-                    (f"Entradas ({formatar_moeda(entradas)})", f"Saídas ({formatar_moeda(saidas)})"),
-                )
-                if v > 0
-            ]
+            cores = [c for v, c in zip((entradas, saidas), ("#2e9e6b", "#c95b84")) if v > 0]
+            legs = [lbl for v, lbl in zip((entradas, saidas), (f"Entradas ({formatar_moeda(entradas)})", f"Saídas ({formatar_moeda(saidas)})")) if v > 0]
             wedges, _, autotexts = ax.pie(
                 vals,
                 autopct="%1.1f%%",
                 pctdistance=0.72,
                 startangle=90,
                 colors=cores,
-                wedgeprops=dict(width=0.45, edgecolor="white", linewidth=1.5),
+                wedgeprops=dict(width=0.45, edgecolor="#fdf6f8", linewidth=1.6),
             )
-            for t in autotexts:
-                t.set_color("#111827")
-                t.set_fontsize(9)
-                t.set_fontweight("bold")
-            ax.legend(wedges, labels_leg, loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=8.5)
-            fig.subplots_adjust(left=0.05, right=0.62, top=0.95, bottom=0.05)
+            _estilizar_pizza_ballet(fig, ax, wedges, autotexts, legs)
             st.pyplot(fig, use_container_width=True)
             plt.close(fig)
         else:
             st.info("Sem valores positivos para montar o gráfico.")
+        st.markdown("</div>", unsafe_allow_html=True)
 
     with g2:
-        st.markdown("**Entradas por categoria**")
+        st.markdown('<div class="ballet-card"><strong>Entradas por categoria</strong>', unsafe_allow_html=True)
         cat_ent = df_ent.groupby("categoria")["_val"].sum().loc[lambda s: s > 0].sort_values(ascending=False)
         if not cat_ent.empty:
             fig, ax = plt.subplots(figsize=(5.4, 3.3))
@@ -1570,22 +1696,18 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
                 pctdistance=0.65,
                 startangle=90,
                 colors=PALETA_PIZZA[: len(cat_ent)],
-                wedgeprops=dict(edgecolor="white", linewidth=1.2),
+                wedgeprops=dict(edgecolor="#fdf6f8", linewidth=1.3),
             )
-            for t in autotexts:
-                t.set_color("#111827")
-                t.set_fontsize(8.5)
-                t.set_fontweight("bold")
             legs = [f"{k} ({formatar_moeda(float(v))})" for k, v in cat_ent.items()]
-            ax.legend(wedges, legs, loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=8)
-            fig.subplots_adjust(left=0.05, right=0.58, top=0.95, bottom=0.05)
+            _estilizar_pizza_ballet(fig, ax, wedges, autotexts, legs)
             st.pyplot(fig, use_container_width=True)
             plt.close(fig)
         else:
             st.info("Sem valores positivos para montar o gráfico.")
+        st.markdown("</div>", unsafe_allow_html=True)
 
     with g3:
-        st.markdown("**Saídas por categoria**")
+        st.markdown('<div class="ballet-card"><strong>Saídas por categoria</strong>', unsafe_allow_html=True)
         cat_sai = df_sai.groupby("categoria")["_val"].sum().loc[lambda s: s > 0].sort_values(ascending=False)
         if not cat_sai.empty:
             fig, ax = plt.subplots(figsize=(5.4, 3.3))
@@ -1595,19 +1717,24 @@ def renderizar_painel_resumo(df_lancamentos: pd.DataFrame, df_alunas: pd.DataFra
                 pctdistance=0.65,
                 startangle=90,
                 colors=PALETA_PIZZA[: len(cat_sai)],
-                wedgeprops=dict(edgecolor="white", linewidth=1.2),
+                wedgeprops=dict(edgecolor="#fdf6f8", linewidth=1.3),
             )
-            for t in autotexts:
-                t.set_color("#111827")
-                t.set_fontsize(8.5)
-                t.set_fontweight("bold")
             legs = [f"{k} ({formatar_moeda(float(v))})" for k, v in cat_sai.items()]
-            ax.legend(wedges, legs, loc="center left", bbox_to_anchor=(1.02, 0.5), frameon=False, fontsize=8)
-            fig.subplots_adjust(left=0.05, right=0.58, top=0.95, bottom=0.05)
+            _estilizar_pizza_ballet(fig, ax, wedges, autotexts, legs)
             st.pyplot(fig, use_container_width=True)
             plt.close(fig)
         else:
             st.info("Sem valores positivos para montar o gráfico.")
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    if not df_alunas.empty and "nome" in df_alunas.columns:
+        nomes_preview = sorted({n for n in limpar_serie_texto_vazio(df_alunas["nome"]).tolist() if n})[:18]
+        if nomes_preview:
+            chips = "".join(renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", aluna=n) for n in nomes_preview)
+            st.markdown(
+                f'<div class="ballet-card"><strong>Acesso rápido por aluna (abre em nova página)</strong><br>{chips}</div>',
+                unsafe_allow_html=True,
+            )
 
     rotulo = f"Mês/Ano: {mes_sel}" if (modo_resumo == "Mês/Ano" and mes_sel != "Todos") else "Todo o período"
     renderizar_bloco_relatorios_exportacao(df_base, rotulo_periodo=rotulo, prefixo_key="resumo_rel")
@@ -1634,26 +1761,11 @@ def renderizar_pagina_lancamentos(
         st.session_state[modo_key] = "novo"
 
     b1, b2, b3 = st.columns(3)
-    if b1.button(
-        "+ Novo lançamento",
-        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
-        use_container_width=True,
-        key="btn_modo_novo_lanc",
-    ):
+    if b1.button("+ Novo lançamento", type="primary" if st.session_state[modo_key] == "novo" else "secondary", use_container_width=True, key="btn_modo_novo_lanc"):
         st.session_state[modo_key] = "novo"
-    if b2.button(
-        "Editar / Excluir por ID",
-        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
-        use_container_width=True,
-        key="btn_modo_editar_lanc",
-    ):
+    if b2.button("Editar / Excluir por ID", type="primary" if st.session_state[modo_key] == "editar" else "secondary", use_container_width=True, key="btn_modo_editar_lanc"):
         st.session_state[modo_key] = "editar"
-    if b3.button(
-        "Histórico de modificações",
-        type="primary" if st.session_state[modo_key] == "historico" else "secondary",
-        use_container_width=True,
-        key="btn_modo_hist_lanc",
-    ):
+    if b3.button("Histórico de modificações", type="primary" if st.session_state[modo_key] == "historico" else "secondary", use_container_width=True, key="btn_modo_hist_lanc"):
         st.session_state[modo_key] = "historico"
 
     modo_atual = st.session_state[modo_key]
@@ -1665,20 +1777,10 @@ def renderizar_pagina_lancamentos(
 
         st.caption("Tipo")
         t1, t2 = st.columns(2)
-        if t1.button(
-            "✓ ENTRADA" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "ENTRADA",
-            type="primary" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "secondary",
-            use_container_width=True,
-            key="btn_tipo_entrada",
-        ):
+        if t1.button("✓ ENTRADA" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "ENTRADA", type="primary" if st.session_state["lanc_tipo_btn"] == "ENTRADA" else "secondary", use_container_width=True, key="btn_tipo_entrada"):
             st.session_state["lanc_tipo_btn"] = "ENTRADA"
             st.rerun()
-        if t2.button(
-            "✓ SAÍDA" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "SAÍDA",
-            type="primary" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "secondary",
-            use_container_width=True,
-            key="btn_tipo_saida",
-        ):
+        if t2.button("✓ SAÍDA" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "SAÍDA", type="primary" if st.session_state["lanc_tipo_btn"] == "SAIDA" else "secondary", use_container_width=True, key="btn_tipo_saida"):
             st.session_state["lanc_tipo_btn"] = "SAIDA"
             st.rerun()
 
@@ -1687,20 +1789,13 @@ def renderizar_pagina_lancamentos(
 
         lista_cats_filtradas = _filtrar_categorias_por_tipo(df_categorias, tipo_l)
 
-        aluna_sel = st.selectbox(
-            "Nome / Aluna",
-            options=[""] + lista_alunas + ["Outro"],
-            index=0,
-            placeholder="Digite para pesquisar ou selecione...",
-            key="lanc_aluna_sel",
-        )
-        cat_sel = st.selectbox(
-            f"Categoria ({'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'})",
-            options=[""] + lista_cats_filtradas,
-            index=0,
-            placeholder="Digite para pesquisar ou selecione...",
-            key=f"lanc_cat_sel_{tipo_l}",
-        )
+        aluna_sel = st.selectbox("Nome / Aluna", options=[""] + lista_alunas + ["Outro"], index=0, key="lanc_aluna_sel")
+        if aluna_sel and aluna_sel != "Outro":
+            st.markdown(renderizar_link_nome_nova_pagina(aluna_sel, pagina="Inserir aluna", aluna=aluna_sel), unsafe_allow_html=True)
+
+        cat_sel = st.selectbox(f"Categoria ({'ENTRADA' if tipo_l == 'ENTRADA' else 'SAÍDA'})", options=[""] + lista_cats_filtradas, index=0, key=f"lanc_cat_sel_{tipo_l}")
+        if cat_sel:
+            st.markdown(renderizar_link_nome_nova_pagina(cat_sel, pagina="Inserir categoria", categoria=cat_sel), unsafe_allow_html=True)
 
         o1, o2 = st.columns(2)
         origem_l = o1.selectbox("Origem", ["MANUAL", "SISBANK", "OUTRA"], index=0, key="lanc_origem_sel")
@@ -1729,14 +1824,7 @@ def renderizar_pagina_lancamentos(
             }
             resp = sb.table("lancamentos").insert(payload).execute()
             novo_id = int(resp.data[0]["id"]) if resp.data else None
-            registrar_auditoria(
-                sb,
-                novo_id,
-                f"{tipo_l} {formatar_moeda(valor_l)} — {aluna_sel or cat_sel or 'Sem ref.'}",
-                "CRIAR",
-                usuario_atual,
-                f"{origem_l}/{forma_l} | {desc_limpa or '-'}",
-            )
+            registrar_auditoria(sb, novo_id, f"{tipo_l} {formatar_moeda(valor_l)} — {aluna_sel or cat_sel or 'Sem ref.'}", "CRIAR", usuario_atual, f"{origem_l}/{forma_l} | {desc_limpa or '-'}")
             st.session_state["lanc_valor_moeda_v2"] = formatar_moeda(0.0)
             st.session_state["lanc_desc_input"] = ""
             st.success("Lançamento guardado.")
@@ -1751,19 +1839,9 @@ def renderizar_pagina_lancamentos(
         df_base = df_lancamentos.copy()
         df_base["_dt"] = parse_datas_seguro(df_base.get("data", pd.Series("", index=df_base.index)))
 
-        meses_disp = sorted(
-            {d.strftime("%m/%Y") for d in df_base["_dt"].dropna()},
-            key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])),
-            reverse=True,
-        )
-        datas_disp = sorted(
-            {d.strftime("%d/%m/%Y") for d in df_base["_dt"].dropna()},
-            key=lambda x: tuple(reversed(x.split("/"))),
-            reverse=True,
-        )
-        cats_disp = ["Todas"] + sorted(
-            {c for c in limpar_serie_texto_vazio(df_base.get("categoria", pd.Series("", index=df_base.index))).tolist() if c}
-        )
+        meses_disp = sorted({d.strftime("%m/%Y") for d in df_base["_dt"].dropna()}, key=lambda x: (int(x.split("/")[1]), int(x.split("/")[0])), reverse=True)
+        datas_disp = sorted({d.strftime("%d/%m/%Y") for d in df_base["_dt"].dropna()}, key=lambda x: tuple(reversed(x.split("/"))), reverse=True)
+        cats_disp = ["Todas"] + sorted({c for c in limpar_serie_texto_vazio(df_base.get("categoria", pd.Series("", index=df_base.index))).tolist() if c})
 
         f1, f2, f3, f4 = st.columns([1.0, 1.1, 1.0, 1.2])
         modo_filtro = f1.selectbox("Período", ["Todos", "Mês", "Data"], key="edit_filtro_modo")
@@ -1783,9 +1861,10 @@ def renderizar_pagina_lancamentos(
         cat_f = f4.selectbox("Categoria", cats_disp, key="edit_filtro_cat")
 
         fb1, fb2 = st.columns([3.0, 1.0])
-        busca_txt = fb1.text_input("Buscar por descrição, aluna ou forma", value="", key="edit_busca_txt")
+        busca_default = str(st.session_state.get("edit_busca_prefill") or "")
+        busca_txt = fb1.text_input("Buscar por descrição, aluna ou forma", value=busca_default, key="edit_busca_txt")
         if fb2.button("Limpar filtros", use_container_width=True, key="btn_limpar_filtros_lanc"):
-            for k in ("edit_filtro_modo", "edit_filtro_tipo", "edit_filtro_cat", "edit_busca_txt"):
+            for k in ("edit_filtro_modo", "edit_filtro_tipo", "edit_filtro_cat", "edit_busca_txt", "edit_busca_prefill"):
                 st.session_state.pop(k, None)
             st.rerun()
 
@@ -1843,18 +1922,9 @@ def renderizar_pagina_lancamentos(
         with c1:
             valor_e = input_moeda_br("Valor (R$)", key=f"edit_lanc_valor_v2_{id_sel}", valor_inicial=valor_atual)
         conf_atual = texto_limpo_ou_vazio(row_sel.get("conferencia")).upper() or "LANÇADO"
-        conf_e = c2.selectbox(
-            "Conferência",
-            OPCOES_CONFERENCIA,
-            index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0,
-            key=f"edit_lanc_conf_{id_sel}",
-        )
+        conf_e = c2.selectbox("Conferência", OPCOES_CONFERENCIA, index=OPCOES_CONFERENCIA.index(conf_atual) if conf_atual in OPCOES_CONFERENCIA else 0, key=f"edit_lanc_conf_{id_sel}")
         desc_e = c3.text_input("Descrição", value=desc_atual, placeholder="", key=f"edit_lanc_desc_{id_sel}")
-        erro_e = (
-            st.text_input("Descrição do erro (se ERRO)", value=erro_atual, placeholder="", key=f"edit_lanc_erro_{id_sel}")
-            if eh_admin
-            else erro_atual
-        )
+        erro_e = st.text_input("Descrição do erro (se ERRO)", value=erro_atual, placeholder="", key=f"edit_lanc_erro_{id_sel}") if eh_admin else erro_atual
         b_upd, b_del = st.columns(2)
         guardar_ed = b_upd.button("Atualizar", type="primary", key=f"btn_upd_lanc_{id_sel}")
         excluir_ed = b_del.button("Excluir", key=f"btn_del_lanc_{id_sel}") if eh_admin else False
@@ -1895,10 +1965,7 @@ def renderizar_pagina_lancamentos(
                 "id": int(id_sel),
                 "operacao": "EXCLUIR",
                 "rotulo": f"Lançamento #{id_sel}",
-                "detalhes": [
-                    f"Categoria: {texto_limpo_ou_vazio(row_sel.get('categoria')) or '-'}",
-                    f"Valor atual: {formatar_moeda(valor_atual)}",
-                ],
+                "detalhes": [f"Categoria: {texto_limpo_ou_vazio(row_sel.get('categoria')) or '-'}", f"Valor atual: {formatar_moeda(valor_atual)}"],
             }
             st.rerun()
 
@@ -1919,30 +1986,17 @@ def renderizar_pagina_alunas(
     eh_admin: bool,
 ) -> None:
     st.subheader("Alunas")
-
     modo_key = "alunas_modo_aba"
     if modo_key not in st.session_state:
         st.session_state[modo_key] = "novo"
 
     b1, b2 = st.columns(2)
-    if b1.button(
-        "+ Nova aluna",
-        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
-        use_container_width=True,
-        key="btn_modo_nova_aluna",
-    ):
+    if b1.button("+ Nova aluna", type="primary" if st.session_state[modo_key] == "novo" else "secondary", use_container_width=True, key="btn_modo_nova_aluna"):
         st.session_state[modo_key] = "novo"
-    if b2.button(
-        "Editar / Excluir por ID",
-        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
-        use_container_width=True,
-        key="btn_modo_editar_aluna",
-    ):
+    if b2.button("Editar / Excluir por ID", type="primary" if st.session_state[modo_key] == "editar" else "secondary", use_container_width=True, key="btn_modo_editar_aluna"):
         st.session_state[modo_key] = "editar"
 
-    modo_atual = st.session_state[modo_key]
-
-    if modo_atual == "novo":
+    if st.session_state[modo_key] == "novo":
         st.markdown("### Nova aluna")
         with st.form("form_inserir_aluna"):
             nome_a = st.text_input("Nome da aluna", placeholder="")
@@ -1961,31 +2015,39 @@ def renderizar_pagina_alunas(
             st.success("Aluna adicionada.")
             st.rerun()
         st.dataframe(formatar_df_br(df_alunas, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
-
+        if not df_alunas.empty and "nome" in df_alunas.columns:
+            links_html = []
+            for _, r in df_alunas.iterrows():
+                nome_r = texto_limpo_ou_vazio(r.get("nome"))
+                if not nome_r:
+                    continue
+                resp_r = texto_limpo_ou_vazio(r.get("responsavel"))
+                chip = renderizar_link_nome_nova_pagina(nome_r, pagina="Lançamentos", aluna=nome_r)
+                if resp_r:
+                    chip += f' <span style="color:#6f5360;font-size:0.82rem;">(Resp.: {renderizar_link_nome_nova_pagina(resp_r, pagina="Lançamentos", aluna=resp_r)})</span>'
+                links_html.append(chip)
+            if links_html:
+                st.markdown(f'<div class="ballet-card"><strong>Abrir ficha/lançamentos em nova página:</strong><br>{" ".join(links_html)}</div>', unsafe_allow_html=True)
     else:
         st.markdown("### Editar / Excluir por ID")
         if df_alunas.empty or "id" not in df_alunas.columns:
             st.info("Sem alunas cadastradas.")
             return
-
         f1, f2 = st.columns([1.6, 1.2])
         busca = f1.text_input("Pesquisar aluna", value="", placeholder="Digite o nome...", key="aluna_busca_edit")
         df_view = df_alunas.copy()
         if texto_limpo_ou_vazio(busca):
-            mask = limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)
-            df_view = df_view[mask].copy()
-
+            df_view = df_view[limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)].copy()
         ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f2.selectbox("ID da aluna", ids if ids else [], key="sel_id_aluna_edit")
-
         st.dataframe(formatar_df_br(df_view, ocultar_colunas={"ativa"}), use_container_width=True, hide_index=True)
         if not ids or id_sel is None:
             st.info("Nenhuma aluna encontrada.")
             return
-
         row_sel = df_view[df_view["id"] == id_sel].iloc[0]
         nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
         resp_atual = texto_limpo_ou_vazio(row_sel.get("responsavel"))
+        st.markdown(renderizar_link_nome_nova_pagina(nome_atual, pagina="Lançamentos", aluna=nome_atual), unsafe_allow_html=True)
 
         with st.form(f"form_editar_aluna_{id_sel}"):
             nome_e = st.text_input("Nome da aluna", value=nome_atual)
@@ -2040,30 +2102,17 @@ def renderizar_pagina_categorias(
     eh_admin: bool,
 ) -> None:
     st.subheader("Categorias")
-
     modo_key = "cats_modo_aba"
     if modo_key not in st.session_state:
         st.session_state[modo_key] = "novo"
 
     b1, b2 = st.columns(2)
-    if b1.button(
-        "+ Nova categoria",
-        type="primary" if st.session_state[modo_key] == "novo" else "secondary",
-        use_container_width=True,
-        key="btn_modo_nova_cat",
-    ):
+    if b1.button("+ Nova categoria", type="primary" if st.session_state[modo_key] == "novo" else "secondary", use_container_width=True, key="btn_modo_nova_cat"):
         st.session_state[modo_key] = "novo"
-    if b2.button(
-        "Editar / Excluir por ID",
-        type="primary" if st.session_state[modo_key] == "editar" else "secondary",
-        use_container_width=True,
-        key="btn_modo_editar_cat",
-    ):
+    if b2.button("Editar / Excluir por ID", type="primary" if st.session_state[modo_key] == "editar" else "secondary", use_container_width=True, key="btn_modo_editar_cat"):
         st.session_state[modo_key] = "editar"
 
-    modo_atual = st.session_state[modo_key]
-
-    if modo_atual == "novo":
+    if st.session_state[modo_key] == "novo":
         st.markdown("### Nova categoria")
         with st.form("form_inserir_categoria"):
             nome_c = st.text_input("Nome da categoria", placeholder="")
@@ -2079,36 +2128,34 @@ def renderizar_pagina_categorias(
             st.success("Categoria adicionada.")
             st.rerun()
         st.dataframe(formatar_df_br(df_categorias), use_container_width=True, hide_index=True)
-
+        if not df_categorias.empty and "nome" in df_categorias.columns:
+            nomes_c = sorted({n for n in limpar_serie_texto_vazio(df_categorias["nome"]).tolist() if n})
+            chips_c = "".join(renderizar_link_nome_nova_pagina(n, pagina="Lançamentos", categoria=n) for n in nomes_c)
+            st.markdown(f'<div class="ballet-card"><strong>Abrir lançamentos da categoria em nova página:</strong><br>{chips_c}</div>', unsafe_allow_html=True)
     else:
         st.markdown("### Editar / Excluir por ID")
         if df_categorias.empty or "id" not in df_categorias.columns:
             st.info("Sem categorias cadastradas.")
             return
-
         f1, f2, f3 = st.columns([1.2, 1.4, 1.2])
         tipo_filtro = f1.selectbox("Filtrar por tipo", ["Todos", "ENTRADA", "SAIDA", "AMBOS"], key="cat_filtro_tipo")
         busca = f2.text_input("Pesquisar categoria", value="", placeholder="Digite o nome...", key="cat_busca_edit")
-
         df_view = df_categorias.copy()
         if tipo_filtro != "Todos" and "tipo" in df_view.columns:
             df_view = df_view[limpar_serie_texto_vazio(df_view["tipo"]).str.upper() == tipo_filtro].copy()
         if texto_limpo_ou_vazio(busca):
-            mask = limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)
-            df_view = df_view[mask].copy()
-
+            df_view = df_view[limpar_serie_texto_vazio(df_view["nome"]).str.contains(busca.strip(), case=False, na=False)].copy()
         ids = df_view["id"].dropna().astype(int).tolist()
         id_sel = f3.selectbox("ID da categoria", ids if ids else [], key="sel_id_cat_edit")
-
         st.dataframe(formatar_df_br(df_view), use_container_width=True, hide_index=True)
         if not ids or id_sel is None:
             st.info("Nenhuma categoria encontrada.")
             return
-
         row_sel = df_view[df_view["id"] == id_sel].iloc[0]
         nome_atual = texto_limpo_ou_vazio(row_sel.get("nome"))
         tipo_atual = texto_limpo_ou_vazio(row_sel.get("tipo")).upper() or "AMBOS"
         opcoes_tipo = ["ENTRADA", "SAIDA", "AMBOS"]
+        st.markdown(renderizar_link_nome_nova_pagina(nome_atual, pagina="Lançamentos", categoria=nome_atual), unsafe_allow_html=True)
 
         with st.form(f"form_editar_categoria_{id_sel}"):
             c1, c2 = st.columns([2, 1])
@@ -2169,7 +2216,6 @@ def renderizar_pagina_transferencias_admin(sb: Client, df_lancamentos: pd.DataFr
             st.rerun()
         else:
             st.error(msg)
-
     st.markdown("#### Auditoria recente")
     df_aud = carregar_tabela(sb, "lancamentos_auditoria", opcional=True)
     st.dataframe(formatar_df_br(df_aud.tail(100)), use_container_width=True, hide_index=True)
@@ -2196,6 +2242,32 @@ def renderizar_pagina_aprovacoes_admin(sb: Client, usuario_atual: str, eh_admin:
             st.rerun()
 
 
+def _aplicar_atalhos_query_params(menu_paginas: list[str]) -> str | None:
+    try:
+        pag_qp = st.query_params.get("pagina")
+        if isinstance(pag_qp, list):
+            pag_qp = pag_qp[0] if pag_qp else None
+        aluna_qp = st.query_params.get("aluna")
+        if isinstance(aluna_qp, list):
+            aluna_qp = aluna_qp[0] if aluna_qp else None
+        cat_qp = st.query_params.get("categoria")
+        if isinstance(cat_qp, list):
+            cat_qp = cat_qp[0] if cat_qp else None
+    except Exception:
+        return None
+
+    if aluna_qp:
+        st.session_state["lanc_modo_aba"] = "editar"
+        st.session_state["edit_busca_prefill"] = str(aluna_qp)
+    elif cat_qp:
+        st.session_state["lanc_modo_aba"] = "editar"
+        st.session_state["edit_busca_prefill"] = str(cat_qp)
+
+    if pag_qp and pag_qp in menu_paginas:
+        return str(pag_qp)
+    return None
+
+
 def main() -> None:
     try:
         restaurar_sessao_se_necessario()
@@ -2212,6 +2284,11 @@ def main() -> None:
         menu_paginas = ["Resumo", "Lançamentos", "Inserir aluna", "Inserir categoria", "Conferência"]
         if eh_admin:
             menu_paginas.extend(["Transferências", "Aprovações"])
+
+        pagina_qp = _aplicar_atalhos_query_params(menu_paginas)
+        if pagina_qp and "nav_pagina_inicializada" not in st.session_state:
+            st.session_state["nav_pagina"] = pagina_qp
+            st.session_state["nav_pagina_inicializada"] = True
 
         with st.sidebar:
             logo_sidebar = obter_logo_escola()
@@ -2248,34 +2325,15 @@ def main() -> None:
             renderizar_pagina_categorias(sb, df_categorias, df_lancamentos, usuario_atual, eh_admin)
         elif pagina == "Conferência":
             st.subheader("Conferência, Conciliação SisBank e Exportação")
-            modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(
-                df_lancamentos, col_data="data", prefixo_key="conf"
-            )
+            modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int = seletor_periodo_conferencia(df_lancamentos, col_data="data", prefixo_key="conf")
             tol_valor = float(st.number_input("Tolerância de valor (R$)", min_value=0.0, max_value=5.0, value=0.01, step=0.01))
-            modo_comp = st.radio(
-                "Modo de comparação",
-                ["Sistema vs. Arquivo", "Relatório A × Relatório B (2 uploads)"],
-                horizontal=True,
-                key="conf_modo_comp",
-            )
+            modo_comp = st.radio("Modo de comparação", ["Sistema vs. Arquivo", "Relatório A × Relatório B (2 uploads)"], horizontal=True, key="conf_modo_comp")
             if modo_comp == "Relatório A × Relatório B (2 uploads)":
                 comparar_dois_relatorios_ui(modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int, tol_valor=tol_valor)
             else:
-                arquivo_ext = st.file_uploader(
-                    "Relatório PDF ou Extrato / Folha para comparar",
-                    type=["pdf", "csv", "xlsx", "xls"],
-                    key="upload_extrato_sisbank",
-                )
+                arquivo_ext = st.file_uploader("Relatório PDF ou Extrato / Folha para comparar", type=["pdf", "csv", "xlsx", "xls"], key="upload_extrato_sisbank")
                 if arquivo_ext is not None:
-                    df_arq = filtrar_df_por_periodo_conf(
-                        _resumo_diario_de_arquivo(arquivo_ext),
-                        "data_dt",
-                        modo_p,
-                        dt_ini_ts,
-                        dt_fim_ts,
-                        mes_ano_str,
-                        ano_ref_int,
-                    )
+                    df_arq = filtrar_df_por_periodo_conf(_resumo_diario_de_arquivo(arquivo_ext), "data_dt", modo_p, dt_ini_ts, dt_fim_ts, mes_ano_str, ano_ref_int)
                     df_sis = df_lancamentos.copy()
                     if not df_sis.empty:
                         df_sis["data_dt"] = parse_datas_seguro(df_sis.get("data", pd.Series("", index=df_sis.index)))
@@ -2289,11 +2347,7 @@ def main() -> None:
                         df_sis_d = pd.DataFrame({"ent_sis": ent_sis, "sai_sis": sai_sis}).fillna(0.0).reset_index()
                     else:
                         df_sis_d = pd.DataFrame(columns=["data_dt", "ent_sis", "sai_sis"])
-                    m = (
-                        pd.merge(df_arq.rename(columns={"ent": "ent_arq", "sai": "sai_arq"}), df_sis_d, on="data_dt", how="outer")
-                        .fillna(0.0)
-                        .sort_values("data_dt")
-                    )
+                    m = pd.merge(df_arq.rename(columns={"ent": "ent_arq", "sai": "sai_arq"}), df_sis_d, on="data_dt", how="outer").fillna(0.0).sort_values("data_dt")
                     if not m.empty:
                         m["dif_ent"] = m["ent_sis"] - m["ent_arq"]
                         m["dif_sai"] = m["sai_sis"] - m["sai_arq"]
@@ -2302,7 +2356,6 @@ def main() -> None:
                         m["data"] = pd.to_datetime(m["data_dt"]).dt.strftime("%d/%m/%Y")
                         cols = ["data", "ent_arq", "ent_sis", "dif_ent", "sai_arq", "sai_sis", "dif_sai", "dif_liq", "status"]
                         st.dataframe(formatar_df_br(m[cols]), use_container_width=True, hide_index=True)
-
             rotulo_conf = mes_ano_str or (str(ano_ref_int) if ano_ref_int else modo_p)
             renderizar_bloco_relatorios_exportacao(df_lancamentos, rotulo_periodo=rotulo_conf, prefixo_key="conf_rel")
     except Exception as exc:
